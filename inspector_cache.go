@@ -79,7 +79,7 @@ func registerCacheInspector() {
 		}, nil
 	})
 
-	RegisterTool("clear_cache", "Clear all entries from a registered cache", map[string]ToolParam{
+	RegisterMutatingTool("clear_cache", "Clear all entries from a registered cache", map[string]ToolParam{
 		"cache_name": {Type: "string", Description: "Name of the registered cache", Required: true},
 	}, func(args map[string]any) (any, error) {
 		name, _ := args["cache_name"].(string)

@@ -1,44 +1,90 @@
 package debugagent
 
+import "strconv"
+
 // AgentConfig holds all configuration for the debug agent.
 type AgentConfig struct {
 	Enabled  bool
 	BasePath string
-	LLM      LLMConfig
+
+	// APIKey, when non-empty, is required on every agent endpoint
+	// (UI page and /api/*). Requests may present it as `Authorization: Bearer
+	// <key>`, `X-API-Key: <key>`, or the `api_key` query parameter (used by
+	// the chat UI when opened as /agent?api_key=...). Empty means no auth
+	// (development mode) — never run that way on a reachable port.
+	APIKey string `json:"-"`
+
+	// CORSOrigin is the value for Access-Control-Allow-Origin (default "*").
+	// When APIKey is set and CORSOrigin is "*", CORS headers are omitted so
+	// the UI only works same-origin. Set an explicit origin to allow
+	// cross-origin use with auth.
+	CORSOrigin string
+
+	// MaxSessions bounds the in-memory session table (LRU eviction by last
+	// activity; 0 = unlimited). SessionTTLSeconds drops a session's history
+	// after that much inactivity (0 = never).
+	MaxSessions       int
+	SessionTTLSeconds int
+
+	// MaxHistoryMessages caps stored messages per session (0 = unlimited).
+	// Oldest whole rounds are dropped; a tool result is never separated from
+	// its assistant tool_call message.
+	MaxHistoryMessages int
+
+	// MaxBodyBytes caps request body size for POST endpoints (default 1 MiB).
+	MaxBodyBytes int
+
+	// RateLimitPerMinute limits POST /api/chat per client IP (0 = unlimited).
+	RateLimitPerMinute int
+
+	// AllowMutatingTools enables tools with side effects (trigger GC, change
+	// log level, clear caches, non-safe HTTP to the host app). Off by default:
+	// troubleshooting is read-only unless the operator opts in.
+	AllowMutatingTools bool
+
+	LLM LLMConfig
 }
 
 // LLMConfig holds LLM provider settings.
 type LLMConfig struct {
-	BaseURL            string
-	APIKey             string
-	Model              string
-	Temperature        float64
-	MaxTokens          int
-	MaxToolRounds      int
-	TimeoutSeconds     int
-	MaxRetries         int
-	RetryBaseDelayMs   int
-	RetryMaxDelayMs    int
+	BaseURL             string
+	APIKey              string `json:"-"`
+	Model               string
+	Temperature         float64
+	MaxTokens           int
+	MaxToolRounds       int
+	TimeoutSeconds      int
+	MaxRetries          int
+	RetryBaseDelayMs    int
+	RetryMaxDelayMs     int
 	ContextWindowTokens int
 }
 
 // DefaultConfig returns a config populated from environment variables.
 func DefaultConfig() *AgentConfig {
 	return &AgentConfig{
-		Enabled:  true,
-		BasePath: "/agent",
+		Enabled:            envBool("DEBUG_AGENT_ENABLED", true),
+		BasePath:           envOrDefault("DEBUG_AGENT_BASE_PATH", "/agent"),
+		APIKey:             getenv("DEBUG_AGENT_API_KEY"),
+		CORSOrigin:         envOrDefault("DEBUG_AGENT_CORS_ORIGIN", "*"),
+		MaxSessions:        envInt("DEBUG_AGENT_MAX_SESSIONS", 200),
+		SessionTTLSeconds:  envInt("DEBUG_AGENT_SESSION_TTL_SECONDS", 3600),
+		MaxHistoryMessages: envInt("DEBUG_AGENT_MAX_HISTORY", 100),
+		MaxBodyBytes:       envInt("DEBUG_AGENT_MAX_BODY_BYTES", 1<<20),
+		RateLimitPerMinute: envInt("DEBUG_AGENT_RATE_LIMIT", 60),
+		AllowMutatingTools: envBool("DEBUG_AGENT_ALLOW_MUTATING_TOOLS", false),
 		LLM: LLMConfig{
-			BaseURL:            envOrDefault("LLM_BASE_URL", "https://open.bigmodel.cn/api/coding/paas/v4"),
-			APIKey:             envOrDefault("LLM_API_KEY", envOrDefault("OPENAI_API_KEY", "")),
-			Model:              envOrDefault("LLM_MODEL", "glm-5.2"),
-			Temperature:        0.3,
-			MaxTokens:          4096,
-			MaxToolRounds:      25,
-			TimeoutSeconds:     120,
-			MaxRetries:         3,
-			RetryBaseDelayMs:   1000,
-			RetryMaxDelayMs:    30000,
-			ContextWindowTokens: 100000,
+			BaseURL:             envOrDefault("LLM_BASE_URL", "https://open.bigmodel.cn/api/coding/paas/v4"),
+			APIKey:              envOrDefault("LLM_API_KEY", envOrDefault("OPENAI_API_KEY", "")),
+			Model:               envOrDefault("LLM_MODEL", "glm-5.2"),
+			Temperature:         0.3,
+			MaxTokens:           4096,
+			MaxToolRounds:       envInt("LLM_MAX_TOOL_ROUNDS", 25),
+			TimeoutSeconds:      120,
+			MaxRetries:          3,
+			RetryBaseDelayMs:    1000,
+			RetryMaxDelayMs:     30000,
+			ContextWindowTokens: envInt("LLM_CONTEXT_WINDOW_TOKENS", 100000),
 		},
 	}
 }
@@ -49,4 +95,28 @@ func envOrDefault(key, defaultVal string) string {
 		return defaultVal
 	}
 	return val
+}
+
+func envInt(key string, defaultVal int) int {
+	val := getenv(key)
+	if val == "" {
+		return defaultVal
+	}
+	n, err := strconv.Atoi(val)
+	if err != nil || n < 0 {
+		return defaultVal
+	}
+	return n
+}
+
+func envBool(key string, defaultVal bool) bool {
+	val := getenv(key)
+	if val == "" {
+		return defaultVal
+	}
+	b, err := strconv.ParseBool(val)
+	if err != nil {
+		return defaultVal
+	}
+	return b
 }

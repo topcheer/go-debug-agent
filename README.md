@@ -290,6 +290,46 @@ agent.RegisterTool("check_redis", "Check Redis connection", func(args map[string
 | `LLM_MODEL` | `glm-5.2` | Model name |
 | `LLM_MAX_TOOL_ROUNDS` | `25` | Max tool-calling rounds |
 | `LLM_CONTEXT_WINDOW_TOKENS` | `100000` | Context window size |
+| `DEBUG_AGENT_ENABLED` | `true` | Set `false` to make every `/agent` route answer 404 |
+| `DEBUG_AGENT_BASE_PATH` | `/agent` | Mount path |
+| `DEBUG_AGENT_API_KEY` | *(empty = no auth)* | When set, the UI and all `/agent/api/*` require this key |
+| `DEBUG_AGENT_CORS_ORIGIN` | `*` | `Access-Control-Allow-Origin`; with an API key set, `*` means same-origin only |
+| `DEBUG_AGENT_MAX_SESSIONS` | `200` | In-memory session cap (least-recently-active evicted first) |
+| `DEBUG_AGENT_SESSION_TTL_SECONDS` | `3600` | Drop a session's history after this much inactivity |
+| `DEBUG_AGENT_MAX_HISTORY` | `100` | Stored messages per session (oldest whole rounds dropped) |
+| `DEBUG_AGENT_MAX_BODY_BYTES` | `1048576` | Request body limit for POST endpoints (413 beyond) |
+| `DEBUG_AGENT_RATE_LIMIT` | `60` | `POST /agent/api/chat` requests per client IP per minute (429 beyond) |
+| `DEBUG_AGENT_ALLOW_MUTATING_TOOLS` | `false` | Opt in to tools with side effects: `trigger_gc`, `set_log_level`, `register_logger`, `clear_cache`, and non-GET/HEAD/OPTIONS requests through `test_endpoint` / `batch_test_endpoints` |
+
+### Troubleshooting is read-only by default
+
+Only read-only tools are offered to the model. Mutating tools are hidden from the
+tool list and refused with a `disabled` error until `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`.
+Endpoint testing still works for `GET`/`HEAD`/`OPTIONS` and only ever targets
+the app's own `localhost` port. Starting without `DEBUG_AGENT_API_KEY` logs a
+one-line warning to stderr; it does not change behaviour.
+
+> **Upgrade note (breaking):** before this change the mutating tools above were
+available by default. After upgrading they are hidden from the model and refused
+with a `disabled` error; calls with `POST`/`PUT`/`PATCH`/`DELETE` through the
+endpoint-testing tools are refused in the same way. Set
+`DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true` to restore the previous behaviour.
+
+### Security in production
+
+By default the agent has **no authentication** and allows any origin — fine on a
+developer laptop, not on a reachable port. Before exposing it:
+
+```bash
+export DEBUG_AGENT_API_KEY=$(openssl rand -hex 32)   # required on every agent route
+export DEBUG_AGENT_ENABLED=false                     # or switch it off entirely in prod
+```
+
+With a key set, present it as `Authorization: Bearer <key>`, `X-API-Key: <key>`,
+or open the UI as `/agent?api_key=<key>` (the page then sends it as a Bearer
+header). CORS becomes same-origin only unless `DEBUG_AGENT_CORS_ORIGIN` names an
+explicit origin. `POST /api/chat` is rate-limited per client IP (first
+`X-Forwarded-For` hop when behind a proxy — only trust it behind one you control).
 
 ## Run the Demo
 

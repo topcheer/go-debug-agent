@@ -24,9 +24,9 @@ type LogEntry struct {
 }
 
 var (
-	logBuffer     []LogEntry
-	logBufferMu   sync.Mutex
-	logBufferMax  = 100
+	logBuffer    []LogEntry
+	logBufferMu  sync.Mutex
+	logBufferMax = 100
 )
 
 // LogCapture appends a log entry to the ring buffer. Demos and instrumentation
@@ -75,9 +75,9 @@ func RegisterLogger(name string, logger any) {
 
 func registerLoggingInspector() {
 	RegisterTool("get_log_buffer", "Return recent log entries from the built-in ring buffer (last 100 entries)", map[string]ToolParam{
-		"limit":   {Type: "integer", Description: "Max number of entries to return (default 100)", Required: false},
-		"level":   {Type: "string", Description: "Filter by log level (debug/info/warn/error)", Required: false},
-		"source":  {Type: "string", Description: "Filter by source name", Required: false},
+		"limit":  {Type: "integer", Description: "Max number of entries to return (default 100)", Required: false},
+		"level":  {Type: "string", Description: "Filter by log level (debug/info/warn/error)", Required: false},
+		"source": {Type: "string", Description: "Filter by source name", Required: false},
 	}, func(args map[string]any) (any, error) {
 		entries := logBufferSnapshot()
 
@@ -136,7 +136,7 @@ func registerLoggingInspector() {
 		}, nil
 	})
 
-	RegisterTool("set_log_level", "Dynamically set the log level for a registered logger", map[string]ToolParam{
+	RegisterMutatingTool("set_log_level", "Dynamically set the log level for a registered logger", map[string]ToolParam{
 		"logger_name": {Type: "string", Description: "Name of the registered logger", Required: true},
 		"level":       {Type: "string", Description: "Log level: debug, info, warn, or error", Required: true},
 	}, func(args map[string]any) (any, error) {
@@ -169,7 +169,7 @@ func registerLoggingInspector() {
 		return map[string]any{"name": name, "level": level, "status": "updated"}, nil
 	})
 
-	RegisterTool("register_logger", "Register a logger for runtime inspection (note: loggers are typically registered programmatically via RegisterLogger)", map[string]ToolParam{
+	RegisterMutatingTool("register_logger", "Register a logger for runtime inspection (note: loggers are typically registered programmatically via RegisterLogger)", map[string]ToolParam{
 		"name": {Type: "string", Description: "Name to identify this logger", Required: true},
 	}, func(args map[string]any) (any, error) {
 		return map[string]any{
@@ -184,8 +184,8 @@ func registerLoggingInspector() {
 // CaptureSlogHandler wraps an inner slog.Handler and captures all log records
 // into the agent ring buffer. Use it to auto-capture slog output.
 //
-// 	h := debugagent.NewCaptureSlogHandler(slog.NewTextHandler(os.Stderr, nil), "myapp")
-// 	slog.SetDefault(slog.New(h))
+//	h := debugagent.NewCaptureSlogHandler(slog.NewTextHandler(os.Stderr, nil), "myapp")
+//	slog.SetDefault(slog.New(h))
 type CaptureSlogHandler struct {
 	inner  slog.Handler
 	source string
@@ -245,8 +245,8 @@ func (h *CaptureSlogHandler) WithGroup(name string) slog.Handler {
 // ring buffer. Works with zap, zerolog, log, or any logger that writes to an
 // io.Writer.
 //
-// 	w := debugagent.NewCaptureWriter(os.Stderr, "myapp")
-// 	logger := zap.New(zapcore.NewCore(encoder, zapcore.AddSync(w), level))
+//	w := debugagent.NewCaptureWriter(os.Stderr, "myapp")
+//	logger := zap.New(zapcore.NewCore(encoder, zapcore.AddSync(w), level))
 type CaptureWriter struct {
 	inner   io.Writer
 	source  string

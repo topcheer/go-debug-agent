@@ -13,20 +13,20 @@ func registerRuntimeInspector() {
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
 		return map[string]any{
-			"alloc_mb":         m.Alloc / 1024 / 1024,
-			"total_alloc_mb":   m.TotalAlloc / 1024 / 1024,
-			"sys_mb":           m.Sys / 1024 / 1024,
-			"heap_alloc_mb":    m.HeapAlloc / 1024 / 1024,
-			"heap_sys_mb":      m.HeapSys / 1024 / 1024,
-			"heap_objects":     m.HeapObjects,
-			"stack_inuse_mb":   m.StackInuse / 1024 / 1024,
-			"num_gc":           m.NumGC,
-			"gc_cpu_fraction":  m.GCCPUFraction,
-			"next_gc_mb":       m.NextGC / 1024 / 1024,
+			"alloc_mb":        m.Alloc / 1024 / 1024,
+			"total_alloc_mb":  m.TotalAlloc / 1024 / 1024,
+			"sys_mb":          m.Sys / 1024 / 1024,
+			"heap_alloc_mb":   m.HeapAlloc / 1024 / 1024,
+			"heap_sys_mb":     m.HeapSys / 1024 / 1024,
+			"heap_objects":    m.HeapObjects,
+			"stack_inuse_mb":  m.StackInuse / 1024 / 1024,
+			"num_gc":          m.NumGC,
+			"gc_cpu_fraction": m.GCCPUFraction,
+			"next_gc_mb":      m.NextGC / 1024 / 1024,
 		}, nil
 	})
 
-	RegisterTool("trigger_gc", "Trigger garbage collection and show before/after comparison", nil, func(args map[string]any) (any, error) {
+	RegisterMutatingTool("trigger_gc", "Trigger garbage collection and show before/after comparison", nil, func(args map[string]any) (any, error) {
 		var before runtime.MemStats
 		runtime.ReadMemStats(&before)
 		runtime.GC()
@@ -57,14 +57,14 @@ func registerRuntimeInspector() {
 
 	RegisterTool("get_runtime_info", "Get Go runtime info: version, CPU cores, GOMAXPROCS", nil, func(args map[string]any) (any, error) {
 		return map[string]any{
-			"go_version":   runtime.Version(),
-			"gomaxprocs":   runtime.GOMAXPROCS(0),
-			"cpu_count":    runtime.NumCPU(),
-			"goroutines":   runtime.NumGoroutine(),
-			"pid":          os.Getpid(),
-			"compiler":     runtime.Compiler,
-			"arch":         runtime.GOARCH,
-			"os":           runtime.GOOS,
+			"go_version": runtime.Version(),
+			"gomaxprocs": runtime.GOMAXPROCS(0),
+			"cpu_count":  runtime.NumCPU(),
+			"goroutines": runtime.NumGoroutine(),
+			"pid":        os.Getpid(),
+			"compiler":   runtime.Compiler,
+			"arch":       runtime.GOARCH,
+			"os":         runtime.GOOS,
 		}, nil
 	})
 

@@ -13,8 +13,8 @@ import (
 // ─── Endpoint testing state ──────────────────────────────────────────────────
 
 var (
-	testedEndpoints   = map[string]bool{} // "METHOD:path" → true
-	endpointTestMu   sync.Mutex
+	testedEndpoints = map[string]bool{} // "METHOD:path" → true
+	endpointTestMu  sync.Mutex
 )
 
 // markEndpointTested records that an endpoint was tested.
@@ -59,6 +59,9 @@ func registerEndpointTestInspector() {
 			method = "GET"
 		}
 		method = strings.ToUpper(method)
+		if !SafeHTTPMethod(method) && !MutatingAllowed() {
+			return nil, fmtErrorf("%s %s is %s", method, path, ErrMutatingDisabled)
+		}
 
 		// Build URL
 		baseURL := "http://localhost:8080"
@@ -135,15 +138,15 @@ func registerEndpointTestInspector() {
 		markEndpointTested(method, path)
 
 		return map[string]any{
-			"method":    method,
-			"url":       url,
-			"path":      path,
-			"status":    resp.StatusCode,
+			"method":      method,
+			"url":         url,
+			"path":        path,
+			"status":      resp.StatusCode,
 			"status_text": resp.Status,
-			"headers":   respHeaders,
-			"body":      bodyStr,
-			"body_size": len(body),
-			"duration":  duration.String(),
+			"headers":     respHeaders,
+			"body":        bodyStr,
+			"body_size":   len(body),
+			"duration":    duration.String(),
 			"duration_ms": duration.Milliseconds(),
 		}, nil
 	})
@@ -198,6 +201,17 @@ func registerEndpointTestInspector() {
 				method = "GET"
 			}
 			method = strings.ToUpper(method)
+			if !SafeHTTPMethod(method) && !MutatingAllowed() {
+				results = append(results, map[string]any{
+					"index":  i,
+					"path":   path,
+					"method": method,
+					"error":  method + " " + path + " is " + ErrMutatingDisabled,
+					"passed": false,
+				})
+				failCount++
+				continue
+			}
 
 			url := baseURL + path
 
@@ -303,10 +317,10 @@ func registerEndpointTestInspector() {
 		}
 
 		return map[string]any{
-			"total":      len(results),
-			"passed":     passCount,
-			"failed":     failCount,
-			"results":    results,
+			"total":   len(results),
+			"passed":  passCount,
+			"failed":  failCount,
+			"results": results,
 		}, nil
 	})
 
@@ -373,14 +387,14 @@ func registerEndpointTestInspector() {
 		}
 
 		return map[string]any{
-			"total_routes":      len(allRoutes),
-			"total_tested":      len(tested),
-			"covered_count":     len(covered),
-			"uncovered_count":   len(uncovered),
-			"coverage_percent":  fmtSprintf("%.1f%%", coveragePct),
-			"covered":           covered,
-			"uncovered":         uncovered,
-			"all_tested":        tested,
+			"total_routes":     len(allRoutes),
+			"total_tested":     len(tested),
+			"covered_count":    len(covered),
+			"uncovered_count":  len(uncovered),
+			"coverage_percent": fmtSprintf("%.1f%%", coveragePct),
+			"covered":          covered,
+			"uncovered":        uncovered,
+			"all_tested":       tested,
 		}, nil
 	})
 }

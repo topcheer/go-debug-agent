@@ -3,16 +3,18 @@ package debugagent
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"sync"
+	"time"
 )
 
 // DebugEngine orchestrates the LLM ↔ Tool reasoning loop.
 type DebugEngine struct {
-	config           *AgentConfig
-	llm              *LLMClient
-	sessions         sync.Map // map[string]*ChatSession
-	promptBuilder    *SystemPromptBuilder
-	systemPrompt     string
+	config            *AgentConfig
+	llm               *LLMClient
+	sessions          sync.Map // map[string]*ChatSession
+	promptBuilder     *SystemPromptBuilder
+	systemPrompt      string
 	contextCompressor *ContextCompressor
 }
 
@@ -23,6 +25,8 @@ var (
 // NewDebugEngine creates a new engine with the given config.
 func NewDebugEngine(config *AgentConfig) *DebugEngine {
 	initInspectors()
+	SetAllowMutating(config.AllowMutatingTools)
+	warnIfUnauthenticated(config)
 	engine := &DebugEngine{
 		config:        config,
 		llm:           NewLLMClient(config.LLM),
@@ -35,17 +39,78 @@ func NewDebugEngine(config *AgentConfig) *DebugEngine {
 	return engine
 }
 
+// warnIfUnauthenticated emits a one-line startup warning (stderr) when the agent
+// is mounted without an API key: anyone who can reach the port can then drive
+// the LLM and every diagnostic tool. This does not change behaviour — only the
+// operator can decide whether the port is reachable.
+var warnOnce sync.Once
+
+func warnIfUnauthenticated(config *AgentConfig) {
+	if config == nil || config.APIKey != "" {
+		return
+	}
+	warnOnce.Do(func() {
+		log.Printf("[debug-agent] WARNING: DEBUG_AGENT_API_KEY is not set - the agent UI and API are unauthenticated; " +
+			"anyone who can reach this port can drive the LLM and diagnostic tools (safe on localhost only).")
+	})
+}
+
 func (e *DebugEngine) getOrCreateSession(sessionID string) *ChatSession {
 	if sessionID == "" {
 		sessionID = "default"
 	}
-	val, ok := e.sessions.Load(sessionID)
-	if ok {
-		return val.(*ChatSession)
+	if val, ok := e.sessions.Load(sessionID); ok {
+		s := val.(*ChatSession)
+		if e.sessionExpired(s) {
+			// Idle beyond the TTL: drop the stale history and start over.
+			s = e.newSession(sessionID)
+			e.sessions.Store(sessionID, s)
+		}
+		return s
 	}
-	session := NewChatSession(sessionID)
+	session := e.newSession(sessionID)
 	e.sessions.Store(sessionID, session)
+	e.evictOverflowSessions()
 	return session
+}
+
+func (e *DebugEngine) newSession(sessionID string) *ChatSession {
+	s := NewChatSession(sessionID)
+	s.MaxHistory = e.config.MaxHistoryMessages
+	return s
+}
+
+func (e *DebugEngine) sessionExpired(s *ChatSession) bool {
+	ttl := e.config.SessionTTLSeconds
+	return ttl > 0 && time.Since(s.LastActive()) > time.Duration(ttl)*time.Second
+}
+
+// evictOverflowSessions keeps the session table within MaxSessions by dropping
+// the least-recently-active session. 0 disables the cap.
+func (e *DebugEngine) evictOverflowSessions() {
+	max := e.config.MaxSessions
+	if max <= 0 {
+		return
+	}
+	var count int
+	var oldestID string
+	var oldest time.Time
+	e.sessions.Range(func(k, v any) bool {
+		s, ok := v.(*ChatSession)
+		id, idOK := k.(string)
+		if !ok || !idOK {
+			return true
+		}
+		count++
+		active := s.LastActive()
+		if oldestID == "" || active.Before(oldest) {
+			oldestID, oldest = id, active
+		}
+		return true
+	})
+	if count > max {
+		e.sessions.Delete(oldestID)
+	}
 }
 
 // Chat processes a user message with streaming via the callback.
@@ -202,12 +267,12 @@ func (e *DebugEngine) runToolLoop(session *ChatSession, cb ChatCallback) {
 
 // engineStreamHandler implements StreamHandler for the engine.
 type engineStreamHandler struct {
-	onContent   func(chunk string)
-	onComplete  func(toolCalls []toolCall, finishReason string, usage *tokenUsage)
-	onError     func(err error)
+	onContent  func(chunk string)
+	onComplete func(toolCalls []toolCall, finishReason string, usage *tokenUsage)
+	onError    func(err error)
 }
 
-func (h *engineStreamHandler) OnContent(chunk string)          { h.onContent(chunk) }
+func (h *engineStreamHandler) OnContent(chunk string) { h.onContent(chunk) }
 func (h *engineStreamHandler) OnStreamComplete(toolCalls []toolCall, finishReason string, usage *tokenUsage) {
 	h.onComplete(toolCalls, finishReason, usage)
 }
