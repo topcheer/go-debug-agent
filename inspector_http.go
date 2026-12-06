@@ -2,7 +2,9 @@ package debugagent
 
 import (
 	"fmt"
+	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -39,6 +41,63 @@ func RecordHTTPRequest(method, path string, status int, durationMs float64, clie
 	if len(httpBuffer) > httpBufferMaxSize {
 		httpBuffer = httpBuffer[len(httpBuffer)-httpBufferMaxSize:]
 	}
+}
+
+// activeEntry is one in-flight request as reported by get_active_requests.
+type activeEntry struct {
+	Method    string    `json:"method"`
+	Path      string    `json:"path"`
+	Client    string    `json:"client"`
+	AgeMs     float64   `json:"age_ms"`
+	StartedAt time.Time `json:"started_at"`
+}
+
+// In-flight requests between BeginRequest and the returned end function.
+type activeRequest struct {
+	id      uint64
+	method  string
+	path    string
+	client  string
+	started time.Time
+}
+
+var (
+	activeMu   sync.RWMutex
+	activeByID = map[uint64]*activeRequest{}
+	activeSeq  uint64
+)
+
+// BeginRequest registers an in-flight HTTP request and returns the function to
+// call when it completes. The end function removes the request from the
+// in-flight table and records it (RecordHTTPRequest) with its real duration;
+// calling it more than once is a no-op. Wrap your handlers with it:
+//
+//	end := debugagent.BeginRequest(r.Method, r.URL.Path, clientIP(r))
+//	defer end(status)
+func BeginRequest(method, path, client string) (end func(status int)) {
+	rec := &activeRequest{id: atomic.AddUint64(&activeSeq, 1), method: method, path: path, client: client, started: time.Now()}
+	activeMu.Lock()
+	activeByID[rec.id] = rec
+	activeMu.Unlock()
+	var once sync.Once
+	return func(status int) {
+		once.Do(func() {
+			activeMu.Lock()
+			delete(activeByID, rec.id)
+			activeMu.Unlock()
+			RecordHTTPRequest(method, path, status, float64(time.Since(rec.started).Milliseconds()), client)
+		})
+	}
+}
+
+func activeSnapshot() []*activeRequest {
+	activeMu.RLock()
+	defer activeMu.RUnlock()
+	out := make([]*activeRequest, 0, len(activeByID))
+	for _, r := range activeByID {
+		out = append(out, r)
+	}
+	return out
 }
 
 func httpBufferSnapshot() []httpRecord {
@@ -92,6 +151,53 @@ func registerHTTPTrackerInspector() {
 		return map[string]any{"count": len(reqs), "requests": reqs}, nil
 	})
 
+	RegisterTool("get_active_requests", "HTTP requests in flight right now, oldest first, with age; only requests wrapped with BeginRequest are tracked. Long-lived entries point at stuck handlers or slow downstream calls", map[string]ToolParam{
+		"limit":           {Type: "integer", Description: "Max requests to return (default 20)", Required: false},
+		"min_duration_ms": {Type: "number", Description: "Only requests in flight for at least this long", Required: false},
+	}, func(args map[string]any) (any, error) {
+		limit := 20
+		if v, ok := args["limit"].(float64); ok && v > 0 {
+			limit = int(v)
+		}
+		minMs := 0.0
+		if v, ok := args["min_duration_ms"].(float64); ok && v > 0 {
+			minMs = v
+		}
+		now := time.Now()
+		active := activeSnapshot()
+		total := len(active)
+		oldest := 0.0
+		stuck := 0
+		entries := make([]activeEntry, 0, total)
+		for _, r := range active {
+			age := float64(now.Sub(r.started).Milliseconds())
+			if age > oldest {
+				oldest = age
+			}
+			if age > 30000 {
+				stuck++
+			}
+			if age >= minMs {
+				entries = append(entries, activeEntry{Method: r.method, Path: r.path, Client: r.client, AgeMs: age, StartedAt: r.started})
+			}
+		}
+		sort.Slice(entries, func(i, j int) bool { return entries[i].AgeMs > entries[j].AgeMs })
+		if len(entries) > limit {
+			entries = entries[:limit]
+		}
+		warnings := []string{}
+		if stuck > 0 {
+			warnings = append(warnings, fmt.Sprintf("%d request(s) in flight for more than 30 s", stuck))
+		}
+		return map[string]any{
+			"total":         total,
+			"oldest_age_ms": oldest,
+			"requests":      entries,
+			"tracking_hint": "in-flight tracking needs handlers wrapped with debugagent.BeginRequest",
+			"warnings":      warnings,
+		}, nil
+	})
+
 	RegisterTool("get_error_requests", "Get all error requests (4xx/5xx status codes)", nil, func(args map[string]any) (any, error) {
 		reqs := httpBufferSnapshot()
 		var errors []httpRecord
@@ -130,8 +236,8 @@ func registerHTTPTrackerInspector() {
 		}
 		return map[string]any{
 			"total_requests": n,
-			"error_count":   errorCount,
-			"error_rate":    fmt.Sprintf("%.1f%%", float64(errorCount)/float64(n)*100),
+			"error_count":    errorCount,
+			"error_rate":     fmt.Sprintf("%.1f%%", float64(errorCount)/float64(n)*100),
 			"latency_ms": map[string]float64{
 				"min": durations[0],
 				"p50": pct(0.5),

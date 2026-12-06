@@ -11,6 +11,7 @@ func initInspectors() {
 	registerBuildInfoInspector()
 	registerAllocInspector()
 	registerNetworkInspector()
+	registerResourceLimitsInspector()
 	registerRedisInspector()
 	registerRoutesInspector()
 	registerGormInspector()

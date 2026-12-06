@@ -1,8 +1,8 @@
 # Go Debug Agent
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/topcheer/go-debug-agent.svg)](https://pkg.go.dev/github.com/topcheer/go-debug-agent)
-![Tools](https://img.shields.io/badge/tools-95-blue)
-![Inspectors](https://img.shields.io/badge/inspectors-35-green)
+![Tools](https://img.shields.io/badge/tools-98-blue)
+![Inspectors](https://img.shields.io/badge/inspectors-36-green)
 ![Go](https://img.shields.io/badge/Go-1.21%2B-00ADD8)
 ![go.mod](https://img.shields.io/badge/go.mod-v1.21-informational)
 
@@ -68,10 +68,10 @@ http://localhost:8080/agent
 - **Context compression** — automatically summarizes old conversation when token limit is approached
 - **Dark-themed chat UI** with full markdown rendering (tables, code blocks, lists)
 - **Max tool rounds** (25) with forced final summary when limit is reached
-- **95 diagnostic tools** across **35 inspectors** (91 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
+- **98 diagnostic tools** across **36 inspectors** (94 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
 - Zero external dependencies (no Datadog, no Grafana, no APM)
 
-## Inspectors & Tools (95)
+## Inspectors & Tools (98)
 
 ### Runtime Inspector
 | Tool | Description |
@@ -109,16 +109,25 @@ http://localhost:8080/agent
 | Tool | Description |
 |------|-------------|
 | `get_dns_info` | DNS resolver info and resolution test |
-
 | `get_network_stats` | Get network-related info: local addresses, hostname, active goroutines, connection overview |
+| `get_tcp_connection_states` | TCP sockets of the host by state (ESTABLISHED, CLOSE_WAIT, TIME_WAIT, ...) and the busiest remote endpoints; CLOSE_WAIT growth signals a connection leak |
 
 ### HTTP Tracker Inspector
 | Tool | Description |
 |------|-------------|
 | `get_recent_requests` | HTTP request ring buffer |
+| `get_active_requests` | HTTP requests in flight right now, oldest first, with age; only requests wrapped with BeginRequest are tracked. Long-lived entries point at stuck handlers or slow downstream calls |
 | `get_slow_requests` | Slowest requests by duration |
 | `get_error_requests` | Error requests (4xx/5xx) |
 | `get_request_stats` | P50/P95/P99 latency, error rate |
+
+The tracker only sees requests your app reports. Wrap handlers with `BeginRequest` (tracks the
+request while it runs, then records it with its real duration) or call `RecordHTTPRequest` yourself:
+
+```go
+end := debugagent.BeginRequest(r.Method, r.URL.Path, clientIP(r))
+defer end(status) // status = the response code you are about to write
+```
 
 ### System Inspector
 | Tool | Description |
@@ -215,6 +224,16 @@ http://localhost:8080/agent
 | `get_migration_status` | Current schema version, applied count, last migration |
 | `get_pending_migrations` | Migrations not yet applied (version, description) |
 | `get_migration_history` | Applied migration history (version, applied_at, duration) |
+
+### Resource Limits Inspector
+Answers "is this process starved?" - the first thing to check for latency in Kubernetes.
+
+| Tool | Description |
+|------|-------------|
+| `get_resource_limits` | CPU/memory/pids limits of this process's cgroup (container quota), CPU throttling, OOM kills, pressure stall info and the open-files rlimit, with headroom warnings |
+
+Companion tool: `get_tcp_connection_states` (see Network Inspector) reports the host's TCP
+sockets by state and flags `CLOSE_WAIT` build-up.
 
 ### Configuration Inspector
 | Tool | Description |
