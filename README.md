@@ -1,7 +1,7 @@
 # Go Debug Agent
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/topcheer/go-debug-agent.svg)](https://pkg.go.dev/github.com/topcheer/go-debug-agent)
-![Tools](https://img.shields.io/badge/tools-97-blue)
+![Tools](https://img.shields.io/badge/tools-95-blue)
 ![Inspectors](https://img.shields.io/badge/inspectors-35-green)
 ![Go](https://img.shields.io/badge/Go-1.21%2B-00ADD8)
 ![go.mod](https://img.shields.io/badge/go.mod-v1.21-informational)
@@ -68,10 +68,10 @@ http://localhost:8080/agent
 - **Context compression** — automatically summarizes old conversation when token limit is approached
 - **Dark-themed chat UI** with full markdown rendering (tables, code blocks, lists)
 - **Max tool rounds** (25) with forced final summary when limit is reached
-- **97 diagnostic tools** across **35 inspectors**
+- **95 diagnostic tools** across **35 inspectors** (91 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
 - Zero external dependencies (no Datadog, no Grafana, no APM)
 
-## Inspectors & Tools (97)
+## Inspectors & Tools (95)
 
 ### Runtime Inspector
 | Tool | Description |
@@ -79,9 +79,11 @@ http://localhost:8080/agent
 | `get_memory_stats` | Go runtime memory statistics: heap, stack, GC |
 | `get_alloc_stats` | Memory allocation stats: mallocs, frees, total alloc bytes |
 | `get_mem_stats` | Detailed runtime.MemStats: HeapAlloc, HeapSys, NumGC, PauseNs |
-| `trigger_gc` | Force GC with before/after comparison |
+| `trigger_gc` | Force GC with before/after comparison *(mutating: hidden unless `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)* |
 | `get_runtime_info` | Go version, CPU cores, GOMAXPROCS |
 | `get_gc_stats` | GC pause times, collection count |
+
+| `get_cpu_profile` | Sample goroutine profile for a short duration |
 
 ### Goroutine Inspector
 | Tool | Description |
@@ -90,8 +92,6 @@ http://localhost:8080/agent
 | `get_goroutine_stacks` | Goroutine stack traces grouped by similarity |
 | `get_goroutine_states` | Goroutine state distribution (running, waiting, sleeping) |
 | `get_goroutine_dump` | Full goroutine dump with stack traces |
-| `sample_goroutine_profile` | Sample goroutine profile for a short duration |
-| `get_goroutine_leaks` | Detect potentially leaked goroutines waiting indefinitely |
 
 ### Database Inspector
 | Tool | Description |
@@ -108,8 +108,9 @@ http://localhost:8080/agent
 ### Network Inspector
 | Tool | Description |
 |------|-------------|
-| `get_network_info` | Local addresses, hostname, connection overview |
 | `get_dns_info` | DNS resolver info and resolution test |
+
+| `get_network_stats` | Get network-related info: local addresses, hostname, active goroutines, connection overview |
 
 ### HTTP Tracker Inspector
 | Tool | Description |
@@ -131,26 +132,28 @@ http://localhost:8080/agent
 | Tool | Description |
 |------|-------------|
 | `get_redis_info` | Redis server info: memory, clients, persistence |
-| `get_redis_keys` | Scan Redis keyspace with pattern matching |
-| `get_redis_client_stats` | Connected clients, slow log, latency |
 
-### Gin Routes Inspector
+| `get_redis_latency` | Measure Redis PING latency (min/avg/max) over 10 samples for all registered clients |
+| `get_redis_pool_stats` | Get connection pool stats for all registered Redis clients (Hits, Misses, Timeouts, TotalConns, IdleConns, StaleConns) |
+
+### HTTP Router Routes Inspector (Gin / Chi / Echo)
 | Tool | Description |
 |------|-------------|
 | `get_gin_routes` | List all registered Gin routes with handlers and groups |
+
+| `get_chi_routes` | List all registered Chi routes (pattern, methods) from registered chi.Router instances |
+| `get_echo_routes` | List all registered Echo routes (method, path, name) from registered echo.Echo instances |
 
 ### GORM Inspector
 | Tool | Description |
 |------|-------------|
 | `get_gorm_models` | List registered GORM models, table names, field counts |
-| `get_gorm_migrations` | GORM AutoMigrate status and schema version |
+
+| `get_gorm_stats` | List registered GORM databases with connection pool stats (open, idle, in-use, max connections, wait count) |
 
 ### pprof Inspector
 | Tool | Description |
 |------|-------------|
-| `get_pprof_goroutine` | Goroutine profile via runtime/pprof |
-| `get_pprof_heap` | Heap allocation profile |
-| `get_pprof_profile` | CPU profile snapshot for a short duration |
 
 ### Context Inspector
 | Tool | Description |
@@ -162,15 +165,15 @@ http://localhost:8080/agent
 |------|-------------|
 | `get_log_buffer` | Recent log entries from the built-in ring buffer (filter by level/source) |
 | `get_log_level` | Current log level for all registered loggers (slog, zap, zerolog) |
-| `set_log_level` | Dynamically set the log level for a registered logger |
-| `register_logger` | Register a logger for runtime inspection |
+| `set_log_level` | Dynamically set the log level for a registered logger *(mutating: hidden unless `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)* |
+| `register_logger` | Register a logger for runtime inspection *(mutating: hidden unless `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)* |
 
 ### Cache Inspector
 | Tool | Description |
 |------|-------------|
 | `get_cache_stats` | Stats for registered caches (hit rate, miss count, key count) |
 | `get_cache_keys` | List keys in a registered cache with optional prefix filter |
-| `clear_cache` | Clear all entries from a registered cache |
+| `clear_cache` | Clear all entries from a registered cache *(mutating: hidden unless `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)* |
 
 ### Outbound HTTP Inspector
 | Tool | Description |
@@ -195,7 +198,7 @@ http://localhost:8080/agent
 |------|-------------|
 | `get_wait_groups` | List registered sync.WaitGroup states (counter, waiter count) |
 
-### Locks & Deadlock Inspector (v0.6.0)
+### Locks & Deadlock Inspector
 | Tool | Description |
 |------|-------------|
 | `get_lock_contention` | Mutex/RWMutex contention stats from pprof mutex profile |
@@ -203,73 +206,104 @@ http://localhost:8080/agent
 | `detect_deadlock` | Analyze all goroutines for deadlock patterns (circular wait) |
 | `get_mutex_holders` | List which goroutines hold which registered mutexes |
 
-### Migration Inspector (v0.6.0)
+| `get_mutex_profile` | Get mutex contention profile (rate, sample count, top stack frames). Use runtime.SetMutexProfileRate to enable. |
+| `get_threadcreate_profile` | Get OS thread creation profile (shows where new OS threads are being created) |
+
+### Migration Inspector
 | Tool | Description |
 |------|-------------|
 | `get_migration_status` | Current schema version, applied count, last migration |
 | `get_pending_migrations` | Migrations not yet applied (version, description) |
 | `get_migration_history` | Applied migration history (version, applied_at, duration) |
 
-### Configuration Inspector (v0.6.0)
+### Configuration Inspector
 | Tool | Description |
 |------|-------------|
 | `get_config_snapshot` | All registered config values (sensitive keys masked) |
 | `get_env_vars` | Process environment variables with prefix filter |
 | `get_config_diff` | Compare registered defaults vs actual values |
 
-### Feature Flags Inspector (v0.6.0)
+### Feature Flags Inspector
 | Tool | Description |
 |------|-------------|
 | `get_feature_flags` | List all registered feature flags with current state |
 | `evaluate_flag` | Evaluate a specific flag for a context/user |
 
-### Endpoint Testing Inspector (v0.6.0)
+### Endpoint Testing Inspector
 | Tool | Description |
 |------|-------------|
 | `test_endpoint` | Make an HTTP request to own app, return full response |
 | `batch_test_endpoints` | Test multiple endpoints in one call |
 | `get_endpoint_coverage` | Compare registered routes vs tested endpoints |
 
-### Connection Pool Inspector (v0.6.0)
+### Connection Pool Inspector
 | Tool | Description |
 |------|-------------|
 | `get_pool_details` | Detailed DB pool stats (MaxOpen, InUse, Idle, WaitCount) |
 | `detect_pool_leaks` | Heuristic leak detection (high wait ratio, saturation) |
 | `get_pool_wait_stats` | Connection acquire wait stats (avg, P95, max, timeout) |
 
-### CPU Profiler Inspector (v0.7.0)
+### CPU Profiler Inspector
 | Tool | Description |
 |------|-------------|
 | `start_cpu_profile` | Start a CPU profiling session |
 | `stop_cpu_profile` | Stop CPU profiling and return collected profile data |
 | `get_top_functions` | Get top CPU-consuming functions from the current profile |
 
-### Memory Leak Detector Inspector (v0.7.0)
+### Memory Leak Detector Inspector
 | Tool | Description |
 |------|-------------|
 | `take_heap_snapshot` | Capture a heap snapshot for leak analysis |
 | `compare_heap_snapshots` | Compare two heap snapshots to identify object growth |
 | `get_leak_candidates` | Identify objects likely to be memory leaks |
 
-### Deployment/Build Info Inspector (v0.7.0)
+### Deployment/Build Info Inspector
 | Tool | Description |
 |------|-------------|
-| `get_build_info` | Build version, commit hash, and compilation settings |
 | `get_deployment_info` | Deployment environment, container, and orchestration metadata |
 | `get_runtime_version` | Runtime version, compiler, and platform details |
 
-### Snapshot & Diff Inspector (v0.7.0)
+### Snapshot & Diff Inspector
 | Tool | Description |
 |------|-------------|
 | `take_snapshot` | Capture a runtime state snapshot |
 | `compare_snapshots` | Compare two snapshots to identify state changes |
 | `list_snapshots` | List all saved snapshots with timestamps |
 
-### Service Registry Inspector (v0.7.0)
+### Service Registry Inspector
 | Tool | Description |
 |------|-------------|
 | `get_registered_services` | List all registered application services |
 | `get_service_dependencies` | Map service-to-service dependency graph |
+
+Error Inspector
+
+| `get_error_patterns` | Group similar errors by message pattern and show count and first/last occurrence |
+| `get_error_stats` | Get error statistics: total errors, error rate (errors per minute), top error types |
+| `get_recent_errors` | Get recent unhandled errors and panics captured by the agent (timestamp, message, stack trace, goroutine). Ring buffer max 50. |
+
+Health Inspector
+
+| `get_health_detail` | Deep dive into a specific health check component with full details |
+| `get_health_status` | Get aggregated health status from all registered health checks (each check: name, status UP/DOWN, details) |
+| `run_health_check` | Execute a specific health check on demand and return the result |
+
+Scheduler Inspector
+
+| `get_job_history` | Get execution history of a specific scheduled job (run time, duration, success/error) |
+| `get_scheduled_jobs` | List all registered scheduled/cron jobs (name, schedule expression, next run time, last run, last error) |
+
+Security Inspector
+
+| `get_active_sessions` | List active user sessions from registered session stores (session ID, user ID, creation time, last access, IP) |
+| `get_auth_config` | List all registered auth middleware configs (JWT secret presence, OAuth providers, session settings, API key headers) |
+| `get_password_policy` | Show configured password requirements (min length, complexity rules, expiry) from registered auth configs |
+
+WebSocket Inspector
+
+| `get_ws_connections` | List active WebSocket connections (session ID, remote address, connected since, messages sent/received) |
+| `get_ws_rooms` | List WebSocket rooms/channels with subscriber counts (for pub/sub patterns) |
+| `get_ws_stats` | Get WebSocket statistics (total connections, active, messages sent, messages received, avg message size) |
 
 ## Custom Tools
 
