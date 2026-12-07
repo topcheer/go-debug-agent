@@ -21,6 +21,29 @@ An AI-powered runtime debugging agent that embeds directly into your Go applicat
 
 > Requires `log/slog` (introduced in Go 1.21). No experimental features used.
 
+## Add it with an AI coding agent
+
+Paste the prompt below into your coding agent (Claude Code, Codex, Cursor, ggcode, Copilot, ...).
+It is self-contained: the agent detects your framework, mounts the debug agent, keeps secrets in the
+environment, verifies the build and reports back.
+
+```text
+Integrate the Go debug agent (module github.com/topcheer/go-debug-agent) into this repository. Full docs: https://github.com/topcheer/go-debug-agent#quick-start
+
+Steps:
+1. Find where the HTTP server, mux or router is created (net/http, gin, echo, chi, fiber ...) and the port the app listens on.
+2. Add the latest release: go get github.com/topcheer/go-debug-agent
+3. Mount the agent under /agent. It is a standard http.Handler: with net/http use http.Handle("/agent/", agent.Middleware(nil)); with another router mount that handler on the /agent prefix.
+4. Recommended: wrap request handling with end := agent.BeginRequest(r.Method, r.URL.Path, clientIP) and defer end(status) so in-flight and slow requests are visible.
+5. Document the environment variables in the README or .env.example without values: LLM_API_KEY (required), LLM_BASE_URL (optional, any OpenAI-compatible endpoint), LLM_MODEL (optional).
+Constraints:
+- Configuration comes from environment variables only. Never hard-code keys and never commit secrets.
+- Do not change application behaviour, existing routes or middleware order beyond mounting the agent.
+- The agent has no authentication by default; that is only acceptable on localhost. Document DEBUG_AGENT_API_KEY (required on the UI and every /agent/api/* route) and DEBUG_AGENT_ENABLED=false for any reachable environment and do not weaken either.
+- Leave DEBUG_AGENT_ALLOW_MUTATING_TOOLS off: troubleshooting stays read-only unless I opt in.
+Finish by running the project's build and tests, then report: the files you changed, the environment variables I must set (names only), and the chat UI URL.
+```
+
 ## Quick Start
 
 ### 1. Install
