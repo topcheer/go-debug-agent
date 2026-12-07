@@ -1,7 +1,7 @@
 # Go Debug Agent
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/topcheer/go-debug-agent.svg)](https://pkg.go.dev/github.com/topcheer/go-debug-agent)
-![Tools](https://img.shields.io/badge/tools-98-blue)
+![Tools](https://img.shields.io/badge/tools-99-blue)
 ![Inspectors](https://img.shields.io/badge/inspectors-36-green)
 ![Go](https://img.shields.io/badge/Go-1.21%2B-00ADD8)
 ![go.mod](https://img.shields.io/badge/go.mod-v1.21-informational)
@@ -68,10 +68,10 @@ http://localhost:8080/agent
 - **Context compression** — automatically summarizes old conversation when token limit is approached
 - **Dark-themed chat UI** with full markdown rendering (tables, code blocks, lists)
 - **Max tool rounds** (25) with forced final summary when limit is reached
-- **98 diagnostic tools** across **36 inspectors** (94 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
+- **99 diagnostic tools** across **36 inspectors** (95 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
 - Zero external dependencies (no Datadog, no Grafana, no APM)
 
-## Inspectors & Tools (98)
+## Inspectors & Tools (99)
 
 ### Runtime Inspector
 | Tool | Description |
@@ -102,13 +102,12 @@ http://localhost:8080/agent
 ### Build Info Inspector
 | Tool | Description |
 |------|-------------|
-| `get_build_info` | Go version, module path, build settings |
 | `get_module_deps` | List module dependencies with versions |
 
 ### Network Inspector
 | Tool | Description |
 |------|-------------|
-| `get_dns_info` | DNS resolver info and resolution test |
+| `get_dns_info` | DNS resolver configuration (nameservers, search domains, ndots) and a timed lookup of a hostname; performs a DNS lookup only, no connection |
 | `get_network_stats` | Get network-related info: local addresses, hostname, active goroutines, connection overview |
 | `get_tcp_connection_states` | TCP sockets of the host by state (ESTABLISHED, CLOSE_WAIT, TIME_WAIT, ...) and the busiest remote endpoints; CLOSE_WAIT growth signals a connection leak |
 
@@ -134,7 +133,7 @@ defer end(status) // status = the response code you are about to write
 |------|-------------|
 | `get_process_info` | PID, memory limits, container detection |
 | `get_system_info` | Hostname, CPU, disk |
-| `get_disk_usage` | Disk usage for working directory |
+| `get_disk_usage` | Disk usage for working directory (total, free, used %); `available: false` with a `reason` when the filesystem cannot be queried |
 | `get_environment_variables` | Environment variables (masked secrets) |
 
 ### Redis Inspector
@@ -187,6 +186,7 @@ defer end(status) // status = the response code you are about to write
 ### Outbound HTTP Inspector
 | Tool | Description |
 |------|-------------|
+| `get_http_client_config` | Effective defaults of the runtime's default outbound HTTP client (timeouts, keep-alive, pool sizes, proxy, redirects, TLS) with warnings for missing timeouts; no network I/O |
 | `get_http_transport_stats` | http.Transport pool stats (MaxIdleConns, idle connections per host) |
 | `get_outbound_summary` | Aggregated outbound HTTP call stats (total, avg latency, error rate, top hosts) |
 
@@ -194,7 +194,7 @@ defer end(status) // status = the response code you are about to write
 | Tool | Description |
 |------|-------------|
 | `get_fd_count` | Current number of open file descriptors |
-| `get_fd_limit` | File descriptor soft and hard limits (RLIMIT_NOFILE) |
+| `get_fd_limit` | File descriptor soft and hard limits (RLIMIT_NOFILE); `available: false` with a `reason` on platforms without rlimits |
 
 ### Metrics Inspector
 | Tool | Description |
@@ -210,8 +210,8 @@ defer end(status) // status = the response code you are about to write
 ### Locks & Deadlock Inspector
 | Tool | Description |
 |------|-------------|
+| `get_block_profile` | Goroutine blocking profile from pprof: where goroutines block on channels, mutexes and WaitGroups |
 | `get_lock_contention` | Mutex/RWMutex contention stats from pprof mutex profile |
-| `get_block_profile` | Goroutine blocking profile (channels, mutexes, WaitGroups) |
 | `detect_deadlock` | Analyze all goroutines for deadlock patterns (circular wait) |
 | `get_mutex_holders` | List which goroutines hold which registered mutexes |
 
@@ -279,6 +279,7 @@ sockets by state and flags `CLOSE_WAIT` build-up.
 ### Deployment/Build Info Inspector
 | Tool | Description |
 |------|-------------|
+| `get_build_info` | Go version, module path/version, VCS revision (git SHA), VCS time, VCS modified, compiler, CGO |
 | `get_deployment_info` | Deployment environment, container, and orchestration metadata |
 | `get_runtime_version` | Runtime version, compiler, and platform details |
 

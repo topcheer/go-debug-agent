@@ -122,6 +122,8 @@ func WrapHttpClientTransport(inner http.RoundTripper) http.RoundTripper {
 }
 
 func registerHttpClientInspector() {
+	registerHTTPClientConfigTool()
+
 	RegisterTool("get_http_transport_stats", "Get stats for http.DefaultTransport and registered custom transports (MaxIdleConns, IdleConnsPerHost, MaxConnsPerHost, current idle connections)", map[string]ToolParam{
 		"client_name": {Type: "string", Description: "Filter to a specific registered client (optional)", Required: false},
 	}, func(args map[string]any) (any, error) {

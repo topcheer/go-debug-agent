@@ -4,7 +4,6 @@ import (
 	"os"
 	"runtime"
 	"strings"
-	"syscall"
 )
 
 func registerSystemInspector() {
@@ -21,24 +20,28 @@ func registerSystemInspector() {
 	RegisterTool("get_system_info", "Get system information: hostname, CPU, disk", nil, func(args map[string]any) (any, error) {
 		hostname, _ := os.Hostname()
 		return map[string]any{
-			"hostname":     hostname,
-			"os":           runtime.GOOS,
-			"arch":         runtime.GOARCH,
-			"cpu_count":    runtime.NumCPU(),
-			"gomaxprocs":   runtime.GOMAXPROCS(0),
-			"goroutines":   runtime.NumGoroutine(),
+			"hostname":   hostname,
+			"os":         runtime.GOOS,
+			"arch":       runtime.GOARCH,
+			"cpu_count":  runtime.NumCPU(),
+			"gomaxprocs": runtime.GOMAXPROCS(0),
+			"goroutines": runtime.NumGoroutine(),
 		}, nil
 	})
 
-	RegisterTool("get_disk_usage", "Get disk usage for current working directory", nil, func(args map[string]any) (any, error) {
-		var stat syscall.Statfs_t
-		syscall.Statfs(".", &stat)
-		total := stat.Blocks * uint64(stat.Bsize)
-		free := stat.Bavail * uint64(stat.Bsize)
+	RegisterTool("get_disk_usage", "Get disk usage for the current working directory (total, free, used %)", nil, func(args map[string]any) (any, error) {
+		total, free, ok := diskUsage(".")
+		if !ok || total == 0 {
+			return map[string]any{
+				"available": false,
+				"reason":    "disk usage is not available on this platform or the current directory is not on a filesystem",
+			}, nil
+		}
 		return map[string]any{
-			"total_gb": total / 1024 / 1024 / 1024,
-			"free_gb":  free / 1024 / 1024 / 1024,
-			"used_pct": (1 - float64(free)/float64(total)) * 100,
+			"available": true,
+			"total_gb":  total / 1024 / 1024 / 1024,
+			"free_gb":   free / 1024 / 1024 / 1024,
+			"used_pct":  (1 - float64(free)/float64(total)) * 100,
 		}, nil
 	})
 

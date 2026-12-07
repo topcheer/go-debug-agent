@@ -18,6 +18,25 @@ func registerNetworkInspector() {
 		}, nil
 	})
 
+	RegisterTool("get_dns_info", "DNS resolver configuration (nameservers, search domains, ndots) and a timed lookup of a hostname; performs a DNS lookup only, no connection", map[string]ToolParam{
+		"hostname": {Type: "string", Description: "Hostname to resolve (default: localhost)", Required: false},
+	}, func(args map[string]any) (any, error) {
+		hostname := "localhost"
+		if h, ok := args["hostname"].(string); ok && h != "" {
+			hostname = h
+		}
+		return dnsInfo(hostname), nil
+	})
+
+	RegisterTool("get_network_stats", "Get network-related info: local addresses, hostname, active goroutines, connection overview", nil, func(args map[string]any) (any, error) {
+		return map[string]any{
+			"goroutines":      runtime.NumGoroutine(),
+			"hostname":        getHostname(),
+			"local_addresses": getLocalAddresses(),
+			"interfaces":      getInterfaceInfo(),
+		}, nil
+	})
+
 	RegisterTool("get_dns_info", "Get DNS resolver info and test DNS resolution for a hostname", map[string]ToolParam{
 		"hostname": {Type: "string", Description: "Hostname to resolve (default: localhost)", Required: false},
 	}, func(args map[string]any) (any, error) {
