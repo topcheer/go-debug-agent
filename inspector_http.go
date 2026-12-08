@@ -16,6 +16,18 @@ var (
 
 const httpBufferMaxSize = 500
 
+// Cumulative counters behind get_metric_history (request_rate,
+// request_latency_ms, response_4xx_rate, response_5xx_rate).
+var (
+	httpTotalsMu sync.Mutex
+	httpTotals   struct {
+		count      uint64
+		durationMs float64
+		status5xx  uint64
+		status4xx  uint64
+	}
+)
+
 type httpRecord struct {
 	Timestamp  time.Time
 	Method     string
@@ -41,6 +53,17 @@ func RecordHTTPRequest(method, path string, status int, durationMs float64, clie
 	if len(httpBuffer) > httpBufferMaxSize {
 		httpBuffer = httpBuffer[len(httpBuffer)-httpBufferMaxSize:]
 	}
+
+	httpTotalsMu.Lock()
+	httpTotals.count++
+	httpTotals.durationMs += durationMs
+	switch {
+	case status >= 500:
+		httpTotals.status5xx++
+	case status >= 400:
+		httpTotals.status4xx++
+	}
+	httpTotalsMu.Unlock()
 }
 
 // activeEntry is one in-flight request as reported by get_active_requests.

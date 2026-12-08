@@ -26,6 +26,7 @@ var (
 func NewDebugEngine(config *AgentConfig) *DebugEngine {
 	initInspectors()
 	SetAllowMutating(config.AllowMutatingTools)
+	startMetricSampler(config.MetricsIntervalSeconds)
 	warnIfUnauthenticated(config)
 	engine := &DebugEngine{
 		config:        config,

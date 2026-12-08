@@ -4,6 +4,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -23,6 +24,10 @@ var (
 	errorBufferMu sync.RWMutex
 	maxErrors     = 50
 	errorStart    = time.Now()
+
+	// errorCountTotal feeds the flight recorder's error_rate; unlike the
+	// ring buffer above it never drops entries.
+	errorCountTotal uint64
 )
 
 // CaptureError records an error in the ring buffer for later inspection.
@@ -54,6 +59,7 @@ func CapturePanic(r any, stack string) {
 }
 
 func captureErrorEntry(entry ErrorEntry) {
+	atomic.AddUint64(&errorCountTotal, 1)
 	errorBufferMu.Lock()
 	defer errorBufferMu.Unlock()
 	errorBuffer = append(errorBuffer, entry)

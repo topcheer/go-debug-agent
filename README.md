@@ -1,12 +1,12 @@
 # Go Debug Agent
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/topcheer/go-debug-agent.svg)](https://pkg.go.dev/github.com/topcheer/go-debug-agent)
-![Tools](https://img.shields.io/badge/tools-99-blue)
-![Inspectors](https://img.shields.io/badge/inspectors-36-green)
+![Tools](https://img.shields.io/badge/tools-101-blue)
+![Inspectors](https://img.shields.io/badge/inspectors-37-green)
 ![Go](https://img.shields.io/badge/Go-1.21%2B-00ADD8)
 ![go.mod](https://img.shields.io/badge/go.mod-v1.21-informational)
 
-An AI-powered runtime debugging agent that embeds directly into your Go application. Add one import, configure an LLM key, and chat with your live app at `/agent` to inspect goroutines, memory, GC, database connections, Redis, GORM models, Gin routes, pprof profiles, build info, HTTP requests, locks & deadlocks, migrations, config, feature flags, endpoint coverage, connection pools, and more — **97 diagnostic tools across 35 inspectors**.
+An AI-powered runtime debugging agent that embeds directly into your Go application. Add one import, configure an LLM key, and chat with your live app at `/agent` to inspect goroutines, memory, GC, database connections, Redis, GORM models, Gin routes, pprof profiles, build info, HTTP requests, locks & deadlocks, migrations, config, feature flags, endpoint coverage, connection pools, and more — **101 diagnostic tools across 37 inspectors**.
 
 ## Version Support
 
@@ -91,10 +91,11 @@ http://localhost:8080/agent
 - **Context compression** — automatically summarizes old conversation when token limit is approached
 - **Dark-themed chat UI** with full markdown rendering (tables, code blocks, lists)
 - **Max tool rounds** (25) with forced final summary when limit is reached
-- **99 diagnostic tools** across **36 inspectors** (95 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
+- **101 diagnostic tools** across **37 inspectors** (97 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
+- **Flight recorder** — process metrics (memory, CPU, GC, requests, errors) sampled every 10 s for the last 2 hours, with trend detection
 - Zero external dependencies (no Datadog, no Grafana, no APM)
 
-## Inspectors & Tools (99)
+## Inspectors & Tools (101)
 
 ### Runtime Inspector
 | Tool | Description |
@@ -105,7 +106,6 @@ http://localhost:8080/agent
 | `trigger_gc` | Force GC with before/after comparison *(mutating: hidden unless `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)* |
 | `get_runtime_info` | Go version, CPU cores, GOMAXPROCS |
 | `get_gc_stats` | GC pause times, collection count |
-
 | `get_cpu_profile` | Sample goroutine profile for a short duration |
 
 ### Goroutine Inspector
@@ -319,43 +319,77 @@ sockets by state and flags `CLOSE_WAIT` build-up.
 | `get_registered_services` | List all registered application services |
 | `get_service_dependencies` | Map service-to-service dependency graph |
 
-Error Inspector
-
+### Error Inspector
+| Tool | Description |
+|------|-------------|
 | `get_error_patterns` | Group similar errors by message pattern and show count and first/last occurrence |
 | `get_error_stats` | Get error statistics: total errors, error rate (errors per minute), top error types |
 | `get_recent_errors` | Get recent unhandled errors and panics captured by the agent (timestamp, message, stack trace, goroutine). Ring buffer max 50. |
 
-Health Inspector
-
+### Health Inspector
+| Tool | Description |
+|------|-------------|
 | `get_health_detail` | Deep dive into a specific health check component with full details |
 | `get_health_status` | Get aggregated health status from all registered health checks (each check: name, status UP/DOWN, details) |
 | `run_health_check` | Execute a specific health check on demand and return the result |
 
-Scheduler Inspector
-
+### Scheduler Inspector
+| Tool | Description |
+|------|-------------|
 | `get_job_history` | Get execution history of a specific scheduled job (run time, duration, success/error) |
 | `get_scheduled_jobs` | List all registered scheduled/cron jobs (name, schedule expression, next run time, last run, last error) |
 
-Security Inspector
-
+### Security Inspector
+| Tool | Description |
+|------|-------------|
 | `get_active_sessions` | List active user sessions from registered session stores (session ID, user ID, creation time, last access, IP) |
 | `get_auth_config` | List all registered auth middleware configs (JWT secret presence, OAuth providers, session settings, API key headers) |
 | `get_password_policy` | Show configured password requirements (min length, complexity rules, expiry) from registered auth configs |
 
-WebSocket Inspector
-
+### WebSocket Inspector
+| Tool | Description |
+|------|-------------|
 | `get_ws_connections` | List active WebSocket connections (session ID, remote address, connected since, messages sent/received) |
 | `get_ws_rooms` | List WebSocket rooms/channels with subscriber counts (for pub/sub patterns) |
 | `get_ws_stats` | Get WebSocket statistics (total connections, active, messages sent, messages received, avg message size) |
+
+### Metric History Inspector (flight recorder)
+
+The agent samples its own process every `DEBUG_AGENT_METRICS_INTERVAL_SECONDS`
+(default 10 s) and keeps the last 720 samples (2 hours at the default), so the
+model can answer "is it growing", "when did it start" and "is it getting worse"
+instead of only "how is it right now". Sampling only observes: one goroutine, a
+fixed-size buffer, and a failed sample is dropped.
+
+| Tool | Description |
+|------|-------------|
+| `get_metric_trends` | Trends of every sampled metric over a window (default 10 min): current, min, max, average, change percent and `rising` / `falling` / `flat` (10% threshold), most changed first. Start here |
+| `get_metric_history` | Time series of one metric over a window (`metric`, `last_minutes`, `max_points`): points oldest first, averaged into at most 300 buckets, with a summary and trend |
+
+| Metric | Kind | Meaning |
+|--------|------|---------|
+| `rss_bytes`, `heap_used_bytes` | gauge | Resident set size (Linux) and bytes of allocated heap objects |
+| `cpu_percent` | per interval | CPU time as a percent of one core (100 = one full core; can exceed 100) |
+| `thread_count`, `open_fds`, `goroutines` | gauge | OS threads and file descriptors (Linux), live goroutines |
+| `active_requests` | gauge | Requests in flight (only those wrapped with `BeginRequest`) |
+| `request_rate`, `request_latency_ms` | per interval | Requests recorded by the tracker per second, and their average duration |
+| `response_4xx_rate`, `response_5xx_rate`, `error_rate` | per interval | 4xx / 5xx responses and captured errors per second |
+| `gc_pause_ms`, `gc_count` | per interval / gauge | Stop-the-world pause time in the interval; GC cycles completed since mount |
+
+A metric the platform cannot provide is reported as `null` and listed under
+`unavailable_metrics`; a window with fewer than three samples says so instead of
+presenting a two-point trend, and for the first two minutes after mount both
+tools warn that start-up effects can dominate the trend. `DEBUG_AGENT_METRICS_INTERVAL_SECONDS=0` turns the
+recorder off (both tools then answer with a `disabled` message).
 
 ## Custom Tools
 
 ```go
 import agent "github.com/topcheer/go-debug-agent"
 
-agent.RegisterTool("check_redis", "Check Redis connection", func(args map[string]any) (any, error) {
+agent.RegisterTool("check_redis", "Check Redis connection", nil, func(args map[string]any) (any, error) {
     return map[string]any{"connected": true}, nil
-}, nil)
+})
 ```
 
 ## Configuration
@@ -377,6 +411,7 @@ agent.RegisterTool("check_redis", "Check Redis connection", func(args map[string
 | `DEBUG_AGENT_MAX_BODY_BYTES` | `1048576` | Request body limit for POST endpoints (413 beyond) |
 | `DEBUG_AGENT_RATE_LIMIT` | `60` | `POST /agent/api/chat` requests per client IP per minute (429 beyond) |
 | `DEBUG_AGENT_ALLOW_MUTATING_TOOLS` | `false` | Opt in to tools with side effects: `trigger_gc`, `set_log_level`, `register_logger`, `clear_cache`, and non-GET/HEAD/OPTIONS requests through `test_endpoint` / `batch_test_endpoints` |
+| `DEBUG_AGENT_METRICS_INTERVAL_SECONDS` | `10` | Seconds between flight-recorder samples (720 kept = 2 h at the default); `0` disables metric history |
 
 ### Troubleshooting is read-only by default
 

@@ -42,6 +42,11 @@ type AgentConfig struct {
 	// troubleshooting is read-only unless the operator opts in.
 	AllowMutatingTools bool
 
+	// MetricsIntervalSeconds is the cadence of the flight recorder that feeds
+	// get_metric_history / get_metric_trends (default 10; 720 samples are
+	// kept, 2 hours at the default). 0 disables sampling; the tools then say so.
+	MetricsIntervalSeconds int
+
 	LLM LLMConfig
 }
 
@@ -63,16 +68,17 @@ type LLMConfig struct {
 // DefaultConfig returns a config populated from environment variables.
 func DefaultConfig() *AgentConfig {
 	return &AgentConfig{
-		Enabled:            envBool("DEBUG_AGENT_ENABLED", true),
-		BasePath:           envOrDefault("DEBUG_AGENT_BASE_PATH", "/agent"),
-		APIKey:             getenv("DEBUG_AGENT_API_KEY"),
-		CORSOrigin:         envOrDefault("DEBUG_AGENT_CORS_ORIGIN", "*"),
-		MaxSessions:        envInt("DEBUG_AGENT_MAX_SESSIONS", 200),
-		SessionTTLSeconds:  envInt("DEBUG_AGENT_SESSION_TTL_SECONDS", 3600),
-		MaxHistoryMessages: envInt("DEBUG_AGENT_MAX_HISTORY", 100),
-		MaxBodyBytes:       envInt("DEBUG_AGENT_MAX_BODY_BYTES", 1<<20),
-		RateLimitPerMinute: envInt("DEBUG_AGENT_RATE_LIMIT", 60),
-		AllowMutatingTools: envBool("DEBUG_AGENT_ALLOW_MUTATING_TOOLS", false),
+		Enabled:                envBool("DEBUG_AGENT_ENABLED", true),
+		BasePath:               envOrDefault("DEBUG_AGENT_BASE_PATH", "/agent"),
+		APIKey:                 getenv("DEBUG_AGENT_API_KEY"),
+		CORSOrigin:             envOrDefault("DEBUG_AGENT_CORS_ORIGIN", "*"),
+		MaxSessions:            envInt("DEBUG_AGENT_MAX_SESSIONS", 200),
+		SessionTTLSeconds:      envInt("DEBUG_AGENT_SESSION_TTL_SECONDS", 3600),
+		MaxHistoryMessages:     envInt("DEBUG_AGENT_MAX_HISTORY", 100),
+		MaxBodyBytes:           envInt("DEBUG_AGENT_MAX_BODY_BYTES", 1<<20),
+		RateLimitPerMinute:     envInt("DEBUG_AGENT_RATE_LIMIT", 60),
+		AllowMutatingTools:     envBool("DEBUG_AGENT_ALLOW_MUTATING_TOOLS", false),
+		MetricsIntervalSeconds: envInt(metricsIntervalEnv, defaultMetricsInterval),
 		LLM: LLMConfig{
 			BaseURL:             envOrDefault("LLM_BASE_URL", "https://open.bigmodel.cn/api/coding/paas/v4"),
 			APIKey:              envOrDefault("LLM_API_KEY", envOrDefault("OPENAI_API_KEY", "")),

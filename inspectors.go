@@ -47,4 +47,7 @@ func initInspectors() {
 	registerDeploymentInspector()
 	registerSnapshotInspector()
 	registerRegistryInspector()
+
+	// flight recorder: metric history and trends
+	registerHistoryInspector()
 }
