@@ -56,12 +56,14 @@ const switchPollInterval = time.Second
 // per process: the first configuration wins, like the flight recorder.
 func configureRuntimeSwitch(cfg *AgentConfig) {
 	s := theSwitch
-	s.open.Store(true)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.toggleable.Load() {
+		// Already configured: a later mount neither re-reads the file nor
+		// reopens a gate that was closed since.
 		return
 	}
+	s.open.Store(true)
 	s.toggleable.Store(cfg.RuntimeToggle)
 	if !cfg.RuntimeToggle || cfg.EnabledFile == "" {
 		return

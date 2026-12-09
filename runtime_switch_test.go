@@ -79,6 +79,21 @@ func TestRuntimeSwitchTogglesEveryEndpoint(t *testing.T) {
 	}
 }
 
+func TestSecondMountKeepsClosedGate(t *testing.T) {
+	h := Middleware(runtimeSwitchConfig(t, nil))
+	SetEnabled(false)
+	// A second mount in the same process (another base path, a test, an app
+	// that mounts twice) must behave like the first configuration won.
+	Middleware(hardeningConfig(func(c *AgentConfig) {
+		c.RuntimeToggle = true
+		c.BasePath = "/debug"
+	}))
+	if Enabled() {
+		t.Error("a second mount reopened a gate that was closed")
+	}
+	expectStatus(t, h, http.MethodGet, "/agent/api/health", http.StatusNotFound)
+}
+
 func TestRuntimeSwitchPrecedesAuth(t *testing.T) {
 	// With a key configured an open agent answers 401 without the key; a closed
 	// one answers 404, so the closed state reveals nothing about the agent.
