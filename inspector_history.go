@@ -269,9 +269,13 @@ func stopMetricSampler() {
 }
 
 // sampleMetrics takes one sample. A collector that panics is dropped: the
-// recorder must never change how the host application fails.
+// recorder must never change how the host application fails. While the runtime
+// switch is closed no sample is taken: the history is kept, not extended.
 func sampleMetrics() {
 	defer func() { _ = recover() }()
+	if !theSwitch.allows() {
+		return
+	}
 	s := historyCollect()
 	recordSample(s)
 }

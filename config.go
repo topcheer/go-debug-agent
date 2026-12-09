@@ -7,6 +7,17 @@ type AgentConfig struct {
 	Enabled  bool
 	BasePath string
 
+	// RuntimeToggle opts into switching the agent on and off while the
+	// process runs (SetEnabled, or a switch file when EnabledFile is set).
+	// Off by default: DEBUG_AGENT_ENABLED=false at start-up is then a hard-off
+	// for the lifetime of the process. See runtime_switch.go.
+	RuntimeToggle bool
+
+	// EnabledFile is a file whose content (true/false, 1/0, yes/no, on/off,
+	// enabled/disabled) is polled once a second while RuntimeToggle is on.
+	// A missing or unparsable file keeps the last state.
+	EnabledFile string
+
 	// APIKey, when non-empty, is required on every agent endpoint
 	// (UI page and /api/*). Requests may present it as `Authorization: Bearer
 	// <key>`, `X-API-Key: <key>`, or the `api_key` query parameter (used by
@@ -69,6 +80,8 @@ type LLMConfig struct {
 func DefaultConfig() *AgentConfig {
 	return &AgentConfig{
 		Enabled:                envBool("DEBUG_AGENT_ENABLED", true),
+		RuntimeToggle:          envBool("DEBUG_AGENT_RUNTIME_TOGGLE", false),
+		EnabledFile:            getenv("DEBUG_AGENT_ENABLED_FILE"),
 		BasePath:               envOrDefault("DEBUG_AGENT_BASE_PATH", "/agent"),
 		APIKey:                 getenv("DEBUG_AGENT_API_KEY"),
 		CORSOrigin:             envOrDefault("DEBUG_AGENT_CORS_ORIGIN", "*"),

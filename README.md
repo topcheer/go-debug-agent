@@ -402,6 +402,8 @@ agent.RegisterTool("check_redis", "Check Redis connection", nil, func(args map[s
 | `LLM_MAX_TOOL_ROUNDS` | `25` | Max tool-calling rounds |
 | `LLM_CONTEXT_WINDOW_TOKENS` | `100000` | Context window size |
 | `DEBUG_AGENT_ENABLED` | `true` | Set `false` to make every `/agent` route answer 404 |
+| `DEBUG_AGENT_RUNTIME_TOGGLE` | `false` | Opt in to switching the agent on and off while it runs (`SetEnabled`, or a switch file) |
+| `DEBUG_AGENT_ENABLED_FILE` | *(empty)* | With the toggle on: a file polled once a second whose content (`true`/`false`) is the agent's on/off state |
 | `DEBUG_AGENT_BASE_PATH` | `/agent` | Mount path |
 | `DEBUG_AGENT_API_KEY` | *(empty = no auth)* | When set, the UI and all `/agent/api/*` require this key |
 | `DEBUG_AGENT_CORS_ORIGIN` | `*` | `Access-Control-Allow-Origin`; with an API key set, `*` means same-origin only |
@@ -426,6 +428,37 @@ available by default. After upgrading they are hidden from the model and refused
 with a `disabled` error; calls with `POST`/`PUT`/`PATCH`/`DELETE` through the
 endpoint-testing tools are refused in the same way. Set
 `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true` to restore the previous behaviour.
+
+### Switching the agent on and off at runtime
+
+`DEBUG_AGENT_ENABLED` is read once, at start-up. To switch a running process, opt in explicitly:
+
+```bash
+export DEBUG_AGENT_RUNTIME_TOGGLE=true
+export DEBUG_AGENT_ENABLED_FILE=/etc/myapp/debug-agent.enabled   # optional
+```
+
+With the opt-in the agent has a process-wide on/off gate with two sources:
+
+- **Switch file** - polled once a second. Content is `true`/`false` (also `1`/`0`,
+  `yes`/`no`, `on`/`off`, `enabled`/`disabled`); a missing or unparsable file keeps the
+  last state. The file also decides the initial state, so create it with `false` before
+  starting to start switched off. In a container, mount it from a ConfigMap or run
+  `kubectl exec <pod> -- sh -c 'echo false > /etc/myapp/debug-agent.enabled'`.
+- **From the application** - `debugagent.SetEnabled(false)` / `debugagent.Enabled()`.
+  `SetEnabled` reports whether it had an effect; the result stays until the file content
+  changes. Use it to wire the switch to your own admin UI or config centre - authentication
+  is then the host's job.
+
+While the agent is switched off every `/agent` route answers 404 - before CORS, auth and
+rate limiting, so nothing of the agent is visible - and the flight recorder pauses (its
+history is kept for when the agent is switched back on). A request that already passed the
+gate, such as a streaming answer, finishes. Sessions, history and the ring buffers are kept.
+
+`DEBUG_AGENT_ENABLED=false` stays a hard-off: nothing is created and `SetEnabled(true)`
+returns `false`. Without `DEBUG_AGENT_RUNTIME_TOGGLE` the switch is inert as well
+(`SetEnabled` returns `false` and changes nothing). There is deliberately no HTTP endpoint
+for the switch: a switched-off agent must offer nothing to probe.
 
 ### Security in production
 

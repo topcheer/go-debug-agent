@@ -17,6 +17,8 @@ import (
 //
 // Hardening, all controlled through AgentConfig (see config.go):
 //   - Enabled=false  → every request under BasePath answers 404.
+//   - RuntimeToggle   → SetEnabled / a switch file can close the gate while the
+//     process runs; closed = every request answers 404, before CORS and auth.
 //   - APIKey set     → UI and /api/* require the key (Bearer / X-API-Key /
 //     ?api_key=); otherwise 401. With a key set, CORS is same-origin only
 //     unless CORSOrigin is configured explicitly.
@@ -31,6 +33,7 @@ func Middleware(config *AgentConfig) http.Handler {
 		return http.NotFoundHandler()
 	}
 	engine := NewDebugEngine(cfg)
+	configureRuntimeSwitch(cfg)
 	base := cfg.BasePath
 	limiter := newRateLimiter(cfg.RateLimitPerMinute)
 
@@ -117,6 +120,13 @@ func Middleware(config *AgentConfig) http.Handler {
 	})
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The runtime gate comes first: a closed agent looks exactly like one
+		// that is not mounted (no CORS, no auth challenge, nothing cached).
+		if !theSwitch.allows() {
+			http.NotFound(w, r)
+			return
+		}
+
 		setCORS(w, r, cfg)
 
 		// Preflight never requires auth: browsers send no custom headers here.
