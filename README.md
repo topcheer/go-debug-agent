@@ -35,12 +35,13 @@ Steps:
 2. Add the latest release: go get github.com/topcheer/go-debug-agent
 3. Mount the agent under /agent. It is a standard http.Handler: with net/http use http.Handle("/agent/", agent.Middleware(nil)); with another router mount that handler on the /agent prefix.
 4. Recommended: wrap request handling with end := agent.BeginRequest(r.Method, r.URL.Path, clientIP) and defer end(status) so in-flight and slow requests are visible.
-5. Document the environment variables in the README or .env.example without values: LLM_API_KEY (required), LLM_BASE_URL (optional, any OpenAI-compatible endpoint), LLM_MODEL (optional).
+5. Document the environment variables in the README or .env.example without values: LLM_API_KEY (required), LLM_BASE_URL (optional, any OpenAI-compatible endpoint), LLM_MODEL (optional), DEBUG_AGENT_RUNTIME_TOGGLE and DEBUG_AGENT_ENABLED_FILE (optional, the runtime on/off switch - only if I ask for it).
 Constraints:
 - Configuration comes from environment variables only. Never hard-code keys and never commit secrets.
 - Do not change application behaviour, existing routes or middleware order beyond mounting the agent.
 - The agent has no authentication by default; that is only acceptable on localhost. Document DEBUG_AGENT_API_KEY (required on the UI and every /agent/api/* route) and DEBUG_AGENT_ENABLED=false for any reachable environment and do not weaken either.
 - Leave DEBUG_AGENT_ALLOW_MUTATING_TOOLS off: troubleshooting stays read-only unless I opt in.
+- Leave the runtime switch alone unless I ask for it: DEBUG_AGENT_RUNTIME_TOGGLE opts into the switch (debugagent.SetEnabled(false) from the application, or a switch file at DEBUG_AGENT_ENABLED_FILE). The switch has no HTTP endpoint - do not add one.
 Finish by running the project's build and tests, then report: the files you changed, the environment variables I must set (names only), and the chat UI URL.
 ```
 
