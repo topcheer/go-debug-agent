@@ -200,12 +200,17 @@ func registerHttpClientInspector() {
 			errorRate = fmt.Sprintf("%.2f%%", float64(stats.totalErrors)/float64(stats.totalCalls)*100)
 		}
 
+		statusCodes := make(map[int]int64, len(stats.statusCodes))
+		for code, count := range stats.statusCodes {
+			statusCodes[code] = count
+		}
+
 		return map[string]any{
 			"total_calls":      stats.totalCalls,
 			"total_errors":     stats.totalErrors,
 			"avg_latency":      avgLatency.String(),
 			"error_rate":       errorRate,
-			"status_codes":     stats.statusCodes,
+			"status_codes":     statusCodes,
 			"top_destinations": dests,
 		}, nil
 	})
@@ -241,45 +246,14 @@ func inspectTransport(name string, rt http.RoundTripper) map[string]any {
 			entry["idle_conn_timeout"] = t.IdleConnTimeout.String()
 		}
 
-		// Try to read idle connection count via reflection
-		idleHosts, idleTotal := readIdleConnStats(t)
-		if idleHosts >= 0 {
-			entry["idle_conn_hosts"] = idleHosts
-			entry["total_idle_conns"] = idleTotal
-		}
+		entry["idle_conn_hosts"] = nil
+		entry["total_idle_conns"] = nil
+		entry["note"] = "Live idle connection counts are unavailable because net/http.Transport does not expose them via a public concurrency-safe API."
 	} else {
 		entry["type"] = fmt.Sprintf("%T", rt)
 	}
 
 	return entry
-}
-
-// readIdleConnStats reads the internal idleConn map from *http.Transport using
-// reflection. Returns (-1, -1) if the field cannot be accessed.
-func readIdleConnStats(t *http.Transport) (hosts int, total int) {
-	defer func() {
-		if r := recover(); r != nil {
-			hosts = -1
-			total = -1
-		}
-	}()
-
-	rv := reflect.ValueOf(t).Elem()
-	idleField := rv.FieldByName("idleConn")
-	if !idleField.IsValid() || idleField.Kind() != reflect.Map {
-		return -1, -1
-	}
-
-	keys := idleField.MapKeys()
-	hosts = len(keys)
-	total = 0
-	for _, key := range keys {
-		val := idleField.MapIndex(key)
-		if val.IsValid() && val.Kind() == reflect.Slice {
-			total += val.Len()
-		}
-	}
-	return hosts, total
 }
 
 // readUnexportedField reads an unexported struct field value using unsafe.

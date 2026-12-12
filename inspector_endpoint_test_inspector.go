@@ -2,13 +2,107 @@ package debugagent
 
 import (
 	"bytes"
+	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 )
+
+// ─── Endpoint target validation (SSRF guard) & response limits ───────────────
+
+const (
+	endpointAllowedHostsEnv      = "DEBUG_AGENT_ENDPOINT_ALLOWED_HOSTS"
+	maxEndpointResponseBodyBytes = 1 << 20 // 1 MiB cap on response body reads
+	maxEndpointRedirects         = 10
+)
+
+var (
+	errEndpointTargetRejected = errors.New("endpoint target rejected: only loopback hosts or hosts in " + endpointAllowedHostsEnv + " are allowed")
+	absoluteURLSchemeRe       = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
+)
+
+func isLoopbackEndpointHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+func isAllowedEndpointHost(host string) bool {
+	raw := getenv(endpointAllowedHostsEnv)
+	if raw == "" {
+		return false
+	}
+	target := strings.ToLower(strings.TrimSpace(host))
+	if target == "" {
+		return false
+	}
+	for _, part := range strings.Split(raw, ",") {
+		if strings.ToLower(strings.TrimSpace(part)) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func validateEndpointURL(u *url.URL) error {
+	if u == nil {
+		return errEndpointTargetRejected
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return errEndpointTargetRejected
+	}
+	host := u.Hostname()
+	if host == "" {
+		return errEndpointTargetRejected
+	}
+	if !isLoopbackEndpointHost(host) && !isAllowedEndpointHost(host) {
+		return errEndpointTargetRejected
+	}
+	return nil
+}
+
+func resolveEndpointTarget(baseURL, rawPath string) (string, error) {
+	isAbs := absoluteURLSchemeRe.MatchString(rawPath) || strings.HasPrefix(rawPath, "//")
+	candidate := rawPath
+	if !isAbs {
+		candidate = baseURL + rawPath
+	}
+	parsed, err := url.Parse(candidate)
+	if err != nil {
+		return candidate, errEndpointTargetRejected
+	}
+	if !isAbs && parsed.User != nil {
+		return candidate, errEndpointTargetRejected
+	}
+	if err := validateEndpointURL(parsed); err != nil {
+		return candidate, err
+	}
+	return parsed.String(), nil
+}
+
+func newEndpointTestClient() *http.Client {
+	return &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxEndpointRedirects {
+				return fmtErrorf("stopped after %d redirects", maxEndpointRedirects)
+			}
+			return validateEndpointURL(req.URL)
+		},
+	}
+}
 
 // ─── Endpoint testing state ──────────────────────────────────────────────────
 
@@ -63,13 +157,21 @@ func registerEndpointTestInspector() {
 			return nil, fmtErrorf("%s %s is %s", method, path, ErrMutatingDisabled)
 		}
 
-		// Build URL
+		// Build and validate target URL
 		baseURL := "http://localhost:8080"
 		port := getenv("PORT")
 		if port != "" {
 			baseURL = "http://localhost:" + port
 		}
-		url := baseURL + path
+		targetURL, err := resolveEndpointTarget(baseURL, path)
+		if err != nil {
+			return map[string]any{
+				"error":  err.Error(),
+				"method": method,
+				"path":   path,
+				"url":    targetURL,
+			}, nil
+		}
 
 		// Build request body if provided
 		var bodyReader io.Reader
@@ -78,11 +180,10 @@ func registerEndpointTestInspector() {
 		}
 
 		var req *http.Request
-		var err error
 		if bodyReader != nil {
-			req, err = http.NewRequest(method, url, bodyReader)
+			req, err = http.NewRequest(method, targetURL, bodyReader)
 		} else {
-			req, err = http.NewRequest(method, url, nil)
+			req, err = http.NewRequest(method, targetURL, nil)
 		}
 		if err != nil {
 			return map[string]any{
@@ -105,24 +206,28 @@ func registerEndpointTestInspector() {
 			req.Header.Set("Content-Type", "application/json")
 		}
 
-		// Make request with timeout
-		client := &http.Client{Timeout: 10 * time.Second}
+		// Make request with timeout and redirect host validation
+		client := newEndpointTestClient()
 		start := time.Now()
 		resp, err := client.Do(req)
 		duration := time.Since(start)
 
 		if err != nil {
+			errMsg := "Request failed"
+			if errors.Is(err, errEndpointTargetRejected) {
+				errMsg = errEndpointTargetRejected.Error()
+			}
 			return map[string]any{
-				"error":    "Request failed",
+				"error":    errMsg,
 				"detail":   err.Error(),
 				"method":   method,
-				"url":      url,
+				"url":      targetURL,
 				"duration": duration.String(),
 			}, nil
 		}
 		defer resp.Body.Close()
 
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxEndpointResponseBodyBytes))
 		bodyStr := string(body)
 		if len(bodyStr) > 5000 {
 			bodyStr = bodyStr[:5000] + "\n... (truncated, 5000 chars)"
@@ -139,7 +244,7 @@ func registerEndpointTestInspector() {
 
 		return map[string]any{
 			"method":      method,
-			"url":         url,
+			"url":         targetURL,
 			"path":        path,
 			"status":      resp.StatusCode,
 			"status_text": resp.Status,
@@ -170,7 +275,7 @@ func registerEndpointTestInspector() {
 			baseURL = "http://localhost:" + port
 		}
 
-		client := &http.Client{Timeout: 10 * time.Second}
+		client := newEndpointTestClient()
 		results := make([]map[string]any, 0, len(testsRaw))
 		passCount := 0
 		failCount := 0
@@ -213,7 +318,18 @@ func registerEndpointTestInspector() {
 				continue
 			}
 
-			url := baseURL + path
+			targetURL, err := resolveEndpointTarget(baseURL, path)
+			if err != nil {
+				results = append(results, map[string]any{
+					"index":  i,
+					"method": method,
+					"path":   path,
+					"error":  err.Error(),
+					"passed": false,
+				})
+				failCount++
+				continue
+			}
 
 			// Build request
 			var bodyReader io.Reader
@@ -222,11 +338,10 @@ func registerEndpointTestInspector() {
 			}
 
 			var req *http.Request
-			var err error
 			if bodyReader != nil {
-				req, err = http.NewRequest(method, url, bodyReader)
+				req, err = http.NewRequest(method, targetURL, bodyReader)
 			} else {
-				req, err = http.NewRequest(method, url, nil)
+				req, err = http.NewRequest(method, targetURL, nil)
 			}
 			if err != nil {
 				results = append(results, map[string]any{
@@ -269,7 +384,7 @@ func registerEndpointTestInspector() {
 				continue
 			}
 
-			body, _ := io.ReadAll(resp.Body)
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, maxEndpointResponseBodyBytes))
 			resp.Body.Close()
 
 			// Truncate body

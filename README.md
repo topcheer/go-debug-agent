@@ -3,8 +3,8 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/topcheer/go-debug-agent.svg)](https://pkg.go.dev/github.com/topcheer/go-debug-agent)
 ![Tools](https://img.shields.io/badge/tools-101-blue)
 ![Inspectors](https://img.shields.io/badge/inspectors-37-green)
-![Go](https://img.shields.io/badge/Go-1.21%2B-00ADD8)
-![go.mod](https://img.shields.io/badge/go.mod-v1.21-informational)
+![Go](https://img.shields.io/badge/Go-1.25%2B-00ADD8)
+![go.mod](https://img.shields.io/badge/go.mod-v1.25.0-informational)
 
 An AI-powered runtime debugging agent that embeds directly into your Go application. Add one import, configure an LLM key, and chat with your live app at `/agent` to inspect goroutines, memory, GC, database connections, Redis, GORM models, Gin routes, pprof profiles, build info, HTTP requests, locks & deadlocks, migrations, config, feature flags, endpoint coverage, connection pools, and more — **101 diagnostic tools across 37 inspectors**.
 
@@ -12,14 +12,10 @@ An AI-powered runtime debugging agent that embeds directly into your Go applicat
 
 | Go Version | Status |
 |------------|--------|
-| 1.21       | Minimum supported |
-| 1.22       | Supported |
-| 1.23       | Supported |
-| 1.24       | Supported |
-| 1.25       | Supported |
+| 1.25       | Minimum supported (`go.mod` requires `1.25.0`) |
 | 1.26       | Tested |
 
-> Requires `log/slog` (introduced in Go 1.21). No experimental features used.
+> Requires Go 1.25.0 or later (as declared in `go.mod`). No experimental features used.
 
 ## Add it with an AI coding agent
 
@@ -414,6 +410,7 @@ agent.RegisterTool("check_redis", "Check Redis connection", nil, func(args map[s
 | `DEBUG_AGENT_MAX_BODY_BYTES` | `1048576` | Request body limit for POST endpoints (413 beyond) |
 | `DEBUG_AGENT_RATE_LIMIT` | `60` | `POST /agent/api/chat` requests per client IP per minute (429 beyond) |
 | `DEBUG_AGENT_ALLOW_MUTATING_TOOLS` | `false` | Opt in to tools with side effects: `trigger_gc`, `set_log_level`, `register_logger`, `clear_cache`, and non-GET/HEAD/OPTIONS requests through `test_endpoint` / `batch_test_endpoints` |
+| `DEBUG_AGENT_ENDPOINT_ALLOWED_HOSTS` | *(empty)* | Comma-separated extra hosts `test_endpoint` / `batch_test_endpoints` may target (exact host match, case-insensitive). Loopback is always allowed |
 | `DEBUG_AGENT_METRICS_INTERVAL_SECONDS` | `10` | Seconds between flight-recorder samples (720 kept = 2 h at the default); `0` disables metric history |
 
 ### Troubleshooting is read-only by default
@@ -421,7 +418,8 @@ agent.RegisterTool("check_redis", "Check Redis connection", nil, func(args map[s
 Only read-only tools are offered to the model. Mutating tools are hidden from the
 tool list and refused with a `disabled` error until `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`.
 Endpoint testing still works for `GET`/`HEAD`/`OPTIONS` and only ever targets
-the app's own `localhost` port. Starting without `DEBUG_AGENT_API_KEY` logs a
+loopback hosts or hosts explicitly listed in `DEBUG_AGENT_ENDPOINT_ALLOWED_HOSTS`
+(including across redirects). Starting without `DEBUG_AGENT_API_KEY` logs a
 one-line warning to stderr; it does not change behaviour.
 
 > **Upgrade note (breaking):** before this change the mutating tools above were
