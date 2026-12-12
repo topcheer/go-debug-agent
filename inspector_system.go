@@ -49,7 +49,6 @@ func registerSystemInspector() {
 		"prefix": {Type: "string", Description: "Filter by prefix", Required: false},
 	}, func(args map[string]any) (any, error) {
 		prefix, _ := args["prefix"].(string)
-		secretPatterns := []string{"KEY", "SECRET", "PASSWORD", "TOKEN", "CREDENTIAL"}
 
 		result := map[string]string{}
 		for _, env := range os.Environ() {
@@ -64,18 +63,11 @@ func registerSystemInspector() {
 						continue
 					}
 
-					// Mask secrets
-					isSecret := false
-					for _, s := range secretPatterns {
-						if strings.Contains(strings.ToUpper(key), s) {
-							isSecret = true
-							break
-						}
-					}
-					if isSecret {
-						result[key] = "***masked***"
+					// Mask secrets with unified rules and [REDACTED]
+					if isSensitiveKeyName(key) {
+						result[key] = redactedMask
 					} else {
-						result[key] = val
+						result[key] = redactString(val)
 					}
 					break
 				}

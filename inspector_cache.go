@@ -72,10 +72,14 @@ func registerCacheInspector() {
 		}
 
 		keys := extractCacheKeys(c, prefix, limit)
+		redactedKeys := make([]string, len(keys))
+		for i, k := range keys {
+			redactedKeys[i] = redactCacheKey(k)
+		}
 		return map[string]any{
 			"cache_name": name,
-			"count":      len(keys),
-			"keys":       keys,
+			"count":      len(redactedKeys),
+			"keys":       redactedKeys,
 		}, nil
 	})
 

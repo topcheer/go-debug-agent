@@ -111,11 +111,11 @@ var (
 	endpointTestMu  sync.Mutex
 )
 
-// markEndpointTested records that an endpoint was tested.
+// markEndpointTested records that an endpoint was tested (with query secrets scrubbed).
 func markEndpointTested(method, path string) {
 	endpointTestMu.Lock()
 	defer endpointTestMu.Unlock()
-	key := strings.ToUpper(method) + ":" + path
+	key := strings.ToUpper(method) + ":" + redactStringByValue(path)
 	testedEndpoints[key] = true
 }
 
@@ -228,15 +228,19 @@ func registerEndpointTestInspector() {
 		defer resp.Body.Close()
 
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxEndpointResponseBodyBytes))
-		bodyStr := string(body)
+		bodyStr := redactString(string(body))
 		if len(bodyStr) > 5000 {
 			bodyStr = bodyStr[:5000] + "\n... (truncated, 5000 chars)"
 		}
 
-		// Collect response headers
+		// Collect response headers (sensitive headers redacted)
 		respHeaders := make(map[string]string, len(resp.Header))
 		for k, vs := range resp.Header {
-			respHeaders[k] = strings.Join(vs, ", ")
+			if isSensitiveKeyName(k) {
+				respHeaders[k] = redactedMask
+			} else {
+				respHeaders[k] = redactString(strings.Join(vs, ", "))
+			}
 		}
 
 		// Record tested endpoint
@@ -387,8 +391,8 @@ func registerEndpointTestInspector() {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, maxEndpointResponseBodyBytes))
 			resp.Body.Close()
 
-			// Truncate body
-			bodyStr := string(body)
+			// Redact then truncate body
+			bodyStr := redactString(string(body))
 			if len(bodyStr) > 2000 {
 				bodyStr = bodyStr[:2000] + "..."
 			}

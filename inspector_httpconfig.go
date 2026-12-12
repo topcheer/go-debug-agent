@@ -119,7 +119,9 @@ func defaultHTTPClientConfig() map[string]any {
 		proxy["mode"] = "none"
 	case reflect.ValueOf(tr.Proxy).Pointer() == reflect.ValueOf(http.ProxyFromEnvironment).Pointer():
 		proxy["mode"] = "env"
-		proxy["http"], proxy["https"], proxy["no_proxy"] = firstNonEmpty(os.Getenv("HTTP_PROXY"), os.Getenv("http_proxy")), firstNonEmpty(os.Getenv("HTTPS_PROXY"), os.Getenv("https_proxy")), firstNonEmpty(os.Getenv("NO_PROXY"), os.Getenv("no_proxy"))
+		proxy["http"] = redactProxyValue(firstNonEmpty(os.Getenv("HTTP_PROXY"), os.Getenv("http_proxy")))
+		proxy["https"] = redactProxyValue(firstNonEmpty(os.Getenv("HTTPS_PROXY"), os.Getenv("https_proxy")))
+		proxy["no_proxy"] = firstNonEmpty(os.Getenv("NO_PROXY"), os.Getenv("no_proxy"))
 	default:
 		proxy["mode"] = "fixed"
 		notes = append(notes, "Proxy is a custom function; proxy hosts are not introspectable")
@@ -151,6 +153,13 @@ func firstNonEmpty(values ...string) any {
 		}
 	}
 	return nil
+}
+
+func redactProxyValue(v any) any {
+	if s, ok := v.(string); ok {
+		return redactStringByValue(s)
+	}
+	return v
 }
 
 // ---------- DNS ----------

@@ -203,15 +203,15 @@ func ExecuteTool(name string, args map[string]any) (result any) {
 	}
 	defer func() {
 		if r := recover(); r != nil {
-			result = map[string]any{"error": fmt.Sprintf("tool %s panicked: %v", name, r)}
+			result = map[string]any{"error": redactString(fmt.Sprintf("tool %s panicked: %v", name, r))}
 		}
 	}()
 	var err error
 	result, err = tool.Func(args)
 	if err != nil {
-		return map[string]any{"error": err.Error()}
+		return map[string]any{"error": redactString(err.Error())}
 	}
-	return result
+	return redactValue(result)
 }
 
 // ToolNames returns all registered tool names sorted alphabetically.

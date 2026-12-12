@@ -1,9 +1,9 @@
 package debugagent
 
 import (
+	"encoding/json"
 	"os"
 	"reflect"
-	"sort"
 	"strings"
 	"sync"
 )
@@ -11,8 +11,8 @@ import (
 // ─── Config registry ────────────────────────────────────────────────────────
 
 var (
-	registeredConfigs   = map[string]any{}
-	configRegistryMu   sync.RWMutex
+	registeredConfigs = map[string]any{}
+	configRegistryMu  sync.RWMutex
 )
 
 // RegisterConfig registers a configuration struct/value for inspection.
@@ -54,9 +54,9 @@ func registerConfigInspector() {
 		}
 
 		return map[string]any{
-			"count":         len(registeredConfigs),
-			"configs":       configs,
-			"total_masked":  maskedCount,
+			"count":        len(registeredConfigs),
+			"configs":      configs,
+			"total_masked": maskedCount,
 		}, nil
 	})
 
@@ -84,11 +84,15 @@ func registerConfigInspector() {
 			}
 			key := env[:idx]
 			value := env[idx+1:]
-			if isSensitiveKey(key) {
-				result[key] = "***"
+			if isSensitiveKeyName(key) {
+				result[key] = redactedMask
 				maskedCount++
 			} else {
-				result[key] = value
+				redactedVal := redactString(value)
+				result[key] = redactedVal
+				if redactedVal != value {
+					maskedCount++
+				}
 			}
 		}
 
@@ -131,17 +135,19 @@ func registerConfigInspector() {
 
 				envVal := getenv(envKey)
 				if envVal != "" {
-					isMasked := isSensitiveKey(key)
+					isMasked := isSensitiveKeyName(key)
 					displayActual := value
 					if isMasked {
-						displayActual = "***"
+						displayActual = redactedMask
+					} else {
+						displayActual = redactString(value)
 					}
 					diffs = append(diffs, map[string]any{
-						"config":        name,
-						"field":         key,
-						"default":       displayActual,
-						"env_override":  isMasked,
-						"env_key":       envKey,
+						"config":       name,
+						"field":        key,
+						"default":      displayActual,
+						"env_override": isMasked,
+						"env_key":      envKey,
 					})
 					overrideCount++
 				}
@@ -149,31 +155,18 @@ func registerConfigInspector() {
 		}
 
 		return map[string]any{
-			"count":           len(diffs),
-			"override_count":  overrideCount,
-			"diffs":           diffs,
+			"count":          len(diffs),
+			"override_count": overrideCount,
+			"diffs":          diffs,
 		}, nil
 	})
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-// sensitiveKeyWords are substrings that indicate a sensitive config key.
-var sensitiveKeyWords = []string{"password", "secret", "token", "api_key", "private_key", "credential"}
-
-// isSensitiveKey returns true if the key (lowercased) contains any sensitive substring.
-func isSensitiveKey(key string) bool {
-	lower := strings.ToLower(key)
-	for _, s := range sensitiveKeyWords {
-		if strings.Contains(lower, s) {
-			return true
-		}
-	}
-	return false
-}
-
 // flattenConfig uses reflection to extract all fields from a config struct/map
-// into a flat key-value map, masking sensitive values.
+// into a flat key-value map, masking sensitive keys and nested/value secrets
+// with the uniform [REDACTED] marker.
 func flattenConfig(cfg any) (map[string]string, int) {
 	result := map[string]string{}
 	maskedCount := 0
@@ -206,7 +199,7 @@ func flattenConfig(cfg any) (map[string]string, int) {
 			// Skip unexported fields
 			if !fieldValue.CanInterface() {
 				continue
-		}
+			}
 
 			// Use json tag if available, otherwise field name
 			name := field.Name
@@ -222,33 +215,84 @@ func flattenConfig(cfg any) (map[string]string, int) {
 				}
 			}
 
-			strVal := stringifyValue(fieldValue)
-			if isSensitiveKey(name) {
-				result[name] = "***"
+			if isSensitiveKeyName(name) || isSensitiveKeyName(field.Name) {
+				result[name] = redactedMask
 				maskedCount++
 			} else {
+				strVal, wasRedacted := stringifyRedactedValue(fieldValue)
 				result[name] = strVal
+				if wasRedacted {
+					maskedCount++
+				}
 			}
 		}
 
 	case reflect.Map:
 		for _, key := range rv.MapKeys() {
 			name := fmtSprintf("%v", key.Interface())
-			strVal := stringifyValue(rv.MapIndex(key))
-			if isSensitiveKey(name) {
-				result[name] = "***"
+			if isSensitiveKeyName(name) {
+				result[name] = redactedMask
 				maskedCount++
 			} else {
+				strVal, wasRedacted := stringifyRedactedValue(rv.MapIndex(key))
 				result[name] = strVal
+				if wasRedacted {
+					maskedCount++
+				}
 			}
 		}
 
 	default:
-		// For non-struct/map types, just stringify
-		result["value"] = stringifyValue(rv)
+		// For non-struct/map types, just stringify with value redaction
+		strVal, wasRedacted := stringifyRedactedValue(rv)
+		result["value"] = strVal
+		if wasRedacted {
+			maskedCount++
+		}
 	}
 
 	return result, maskedCount
+}
+
+// stringifyRedactedValue converts a reflect.Value to a redacted string.
+// Nested structs, maps, and slices are recursively redacted before serialization.
+func stringifyRedactedValue(rv reflect.Value) (string, bool) {
+	defer func() {
+		if r := recover(); r != nil {
+		}
+	}()
+
+	if !rv.IsValid() {
+		return "", false
+	}
+
+	switch rv.Kind() {
+	case reflect.Ptr:
+		if rv.IsNil() {
+			return "<nil>", false
+		}
+		return stringifyRedactedValue(rv.Elem())
+	case reflect.Interface:
+		if rv.IsNil() {
+			return "<nil>", false
+		}
+		return stringifyRedactedValue(rv.Elem())
+	case reflect.Struct, reflect.Map, reflect.Slice, reflect.Array:
+		if rv.CanInterface() {
+			redacted := redactValue(rv.Interface())
+			if b, err := json.Marshal(redacted); err == nil {
+				out := string(b)
+				return out, strings.Contains(out, redactedMask)
+			}
+			raw := fmtSprintf("%v", redacted)
+			out := redactString(raw)
+			return out, strings.Contains(out, redactedMask)
+		}
+	}
+
+	raw := stringifyValue(rv)
+	out := redactString(raw)
+	return out, out != raw
 }
 
 // stringifyValue converts a reflect.Value to a string representation.
@@ -290,9 +334,4 @@ func stringifyValue(rv reflect.Value) string {
 	default:
 		return fmtSprintf("%v", rv.Interface())
 	}
-}
-
-// init ensures the sensitiveKeyWords are sorted for deterministic behavior.
-func init() {
-	sort.Strings(sensitiveKeyWords)
 }

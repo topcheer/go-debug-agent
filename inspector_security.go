@@ -2,6 +2,7 @@ package debugagent
 
 import (
 	"reflect"
+	"strings"
 	"sync"
 )
 
@@ -82,8 +83,8 @@ func registerSecurityInspector() {
 		}
 
 		return map[string]any{
-			"count":   len(stores),
-			"stores":  stores,
+			"count":  len(stores),
+			"stores": stores,
 		}, nil
 	})
 
@@ -112,14 +113,15 @@ func registerSecurityInspector() {
 	})
 }
 
-// extractAuthFields pulls common auth-related fields from a config via reflection.
+// extractAuthFields pulls common auth-related fields from a config via reflection,
+// redacting sensitive keys and values with the uniform [REDACTED] marker.
 func extractAuthFields(cfg any, entry map[string]any) {
 	defer func() { recover() }()
 
-	// Handle map configs directly
+	// Handle map configs directly with recursive redaction
 	if m, ok := cfg.(map[string]any); ok {
 		for k, v := range m {
-			entry[k] = v
+			entry[k] = redactField(k, v)
 		}
 		return
 	}
@@ -132,8 +134,7 @@ func extractAuthFields(cfg any, entry map[string]any) {
 		v = v.Elem()
 	}
 	if v.Kind() != reflect.Struct {
-		// Store as-is
-		entry["config"] = cfg
+		entry["config"] = redactValue(cfg)
 		return
 	}
 
@@ -145,19 +146,22 @@ func extractAuthFields(cfg any, entry map[string]any) {
 			continue
 		}
 		jsonTag := field.Tag.Get("json")
+		if commaIdx := strings.Index(jsonTag, ","); commaIdx >= 0 {
+			jsonTag = jsonTag[:commaIdx]
+		}
 		if jsonTag == "" || jsonTag == "-" {
 			jsonTag = field.Name
 		}
-		// Check if it's a secret field (mask it)
-		if isSecretField(field.Name) {
-			entry[jsonTag] = maskSecret(fieldVal)
-		} else {
-			entry[jsonTag] = fieldVal.Interface()
+		effectiveKey := jsonTag
+		if isSensitiveKeyName(field.Name) && !isSensitiveKeyName(jsonTag) {
+			effectiveKey = field.Name
 		}
+		entry[jsonTag] = redactField(effectiveKey, fieldVal.Interface())
 	}
 }
 
 // extractSessionInfo attempts to list sessions from a store via reflection.
+// Raw session identifiers are always replaced with their 8-char SHA-256 hash.
 func extractSessionInfo(store any, entry map[string]any) {
 	defer func() { recover() }()
 
@@ -168,7 +172,7 @@ func extractSessionInfo(store any, entry map[string]any) {
 		if method.IsValid() {
 			results := method.Call(nil)
 			if len(results) > 0 && results[0].CanInterface() {
-				entry["sessions"] = results[0].Interface()
+				entry["sessions"] = sanitizeSessionEntries(results[0].Interface())
 			}
 			return
 		}
@@ -180,8 +184,10 @@ func extractSessionInfo(store any, entry map[string]any) {
 		for _, key := range v.MapKeys() {
 			val := v.MapIndex(key)
 			if val.CanInterface() {
-				sessEntry := map[string]any{"session_id": key.Interface()}
-				extractAuthFields(val.Interface(), sessEntry)
+				hashedID := hashSessionID(fmtSprintf("%v", key.Interface()))
+				sessEntry := map[string]any{}
+				extractSessionRecord(val.Interface(), sessEntry)
+				sessEntry["session_id"] = hashedID
 				sessions = append(sessions, sessEntry)
 			}
 		}
@@ -198,7 +204,93 @@ func extractSessionInfo(store any, entry map[string]any) {
 		v = v.Elem()
 	}
 	if v.Kind() == reflect.Struct {
-		extractAuthFields(store, entry)
+		extractSessionRecord(store, entry)
+	}
+}
+
+func sanitizeSessionEntries(raw any) any {
+	if raw == nil {
+		return nil
+	}
+	rv := reflect.ValueOf(raw)
+	for rv.Kind() == reflect.Ptr {
+		if rv.IsNil() {
+			return nil
+		}
+		rv = rv.Elem()
+	}
+	switch rv.Kind() {
+	case reflect.Slice, reflect.Array:
+		out := make([]map[string]any, 0, rv.Len())
+		for i := 0; i < rv.Len(); i++ {
+			item := rv.Index(i)
+			if !item.CanInterface() {
+				continue
+			}
+			m := map[string]any{}
+			extractSessionRecord(item.Interface(), m)
+			out = append(out, m)
+		}
+		return out
+	case reflect.Map, reflect.Struct:
+		m := map[string]any{}
+		extractSessionRecord(rv.Interface(), m)
+		return m
+	default:
+		return redactValue(raw)
+	}
+}
+
+// extractSessionRecord extracts a single session entry, replacing any raw
+// session_id with its 8-char SHA-256 fingerprint and redacting other secrets.
+func extractSessionRecord(rec any, entry map[string]any) {
+	if rec == nil {
+		return
+	}
+	if m, ok := rec.(map[string]any); ok {
+		for k, v := range m {
+			if isSessionIDKey(k) && v != nil {
+				entry[k] = hashSessionID(fmtSprintf("%v", v))
+			} else {
+				entry[k] = redactField(k, v)
+			}
+		}
+		return
+	}
+	v := reflect.ValueOf(rec)
+	if v.Kind() == reflect.Ptr {
+		if v.IsNil() {
+			return
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		entry["value"] = redactValue(rec)
+		return
+	}
+	t := v.Type()
+	for i := 0; i < t.NumField(); i++ {
+		field := t.Field(i)
+		fieldVal := v.Field(i)
+		if !fieldVal.CanInterface() {
+			continue
+		}
+		jsonTag := field.Tag.Get("json")
+		if commaIdx := strings.Index(jsonTag, ","); commaIdx >= 0 {
+			jsonTag = jsonTag[:commaIdx]
+		}
+		if jsonTag == "" || jsonTag == "-" {
+			jsonTag = field.Name
+		}
+		if isSessionIDKey(field.Name) || isSessionIDKey(jsonTag) {
+			entry[jsonTag] = hashSessionID(fmtSprintf("%v", fieldVal.Interface()))
+		} else {
+			effectiveKey := jsonTag
+			if isSensitiveKeyName(field.Name) && !isSensitiveKeyName(jsonTag) {
+				effectiveKey = field.Name
+			}
+			entry[jsonTag] = redactField(effectiveKey, fieldVal.Interface())
+		}
 	}
 }
 
@@ -246,10 +338,17 @@ func extractPasswordPolicy(cfg any) map[string]any {
 		nameLower := toLower(field.Name)
 		if containsAny(nameLower, "password", "minlength", "min_length", "expiry", "complexity") {
 			jsonTag := field.Tag.Get("json")
+			if commaIdx := strings.Index(jsonTag, ","); commaIdx >= 0 {
+				jsonTag = jsonTag[:commaIdx]
+			}
 			if jsonTag == "" || jsonTag == "-" {
 				jsonTag = toLowerSnake(field.Name)
 			}
-			result[jsonTag] = fieldVal.Interface()
+			// Never expose actual secret/password values as password policy metadata.
+			if isSensitiveKeyName(field.Name) || isSensitiveKeyName(jsonTag) {
+				continue
+			}
+			result[jsonTag] = redactField(jsonTag, fieldVal.Interface())
 		}
 		// Recurse into nested password policy struct
 		if fieldVal.Kind() == reflect.Struct || (fieldVal.Kind() == reflect.Ptr && !fieldVal.IsNil() && fieldVal.Elem().Kind() == reflect.Struct) {
@@ -264,41 +363,22 @@ func extractPasswordPolicy(cfg any) map[string]any {
 					nestedVal := fv.Field(j)
 					if nestedVal.CanInterface() {
 						jsonTag := nestedField.Tag.Get("json")
+						if commaIdx := strings.Index(jsonTag, ","); commaIdx >= 0 {
+							jsonTag = jsonTag[:commaIdx]
+						}
 						if jsonTag == "" || jsonTag == "-" {
 							jsonTag = toLowerSnake(nestedField.Name)
 						}
-						result[jsonTag] = nestedVal.Interface()
+						if isSensitiveKeyName(nestedField.Name) || isSensitiveKeyName(jsonTag) {
+							continue
+						}
+						result[jsonTag] = redactField(jsonTag, nestedVal.Interface())
 					}
 				}
 			}
 		}
 	}
 	return result
-}
-
-func isSecretField(name string) bool {
-	lower := toLower(name)
-	return containsAny(lower, "secret", "password", "token", "apikey", "api_key", "privatekey")
-}
-
-func maskSecret(v reflect.Value) string {
-	if !v.CanInterface() {
-		return "[redacted]"
-	}
-	s := ""
-	switch v.Kind() {
-	case reflect.String:
-		s = v.String()
-	default:
-		s = "[redacted]"
-	}
-	if len(s) == 0 {
-		return "[empty]"
-	}
-	if len(s) <= 4 {
-		return "****"
-	}
-	return s[:2] + "****" + s[len(s)-2:]
 }
 
 func toLower(s string) string {

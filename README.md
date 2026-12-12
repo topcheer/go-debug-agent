@@ -154,7 +154,7 @@ defer end(status) // status = the response code you are about to write
 | `get_process_info` | PID, memory limits, container detection |
 | `get_system_info` | Hostname, CPU, disk |
 | `get_disk_usage` | Disk usage for working directory (total, free, used %); `available: false` with a `reason` when the filesystem cannot be queried |
-| `get_environment_variables` | Environment variables (masked secrets) |
+| `get_environment_variables` | Environment variables (secrets redacted as `[REDACTED]`) |
 
 ### Redis Inspector
 | Tool | Description |
@@ -258,7 +258,7 @@ sockets by state and flags `CLOSE_WAIT` build-up.
 ### Configuration Inspector
 | Tool | Description |
 |------|-------------|
-| `get_config_snapshot` | All registered config values (sensitive keys masked) |
+| `get_config_snapshot` | All registered config values (secrets redacted as `[REDACTED]`) |
 | `get_env_vars` | Process environment variables with prefix filter |
 | `get_config_diff` | Compare registered defaults vs actual values |
 
@@ -339,7 +339,7 @@ sockets by state and flags `CLOSE_WAIT` build-up.
 ### Security Inspector
 | Tool | Description |
 |------|-------------|
-| `get_active_sessions` | List active user sessions from registered session stores (session ID, user ID, creation time, last access, IP) |
+| `get_active_sessions` | List active user sessions from registered session stores (hashed session ID, user ID, creation time, last access, IP) |
 | `get_auth_config` | List all registered auth middleware configs (JWT secret presence, OAuth providers, session settings, API key headers) |
 | `get_password_policy` | Show configured password requirements (min length, complexity rules, expiry) from registered auth configs |
 
@@ -419,7 +419,10 @@ Only read-only tools are offered to the model. Mutating tools are hidden from th
 tool list and refused with a `disabled` error until `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`.
 Endpoint testing still works for `GET`/`HEAD`/`OPTIONS` and only ever targets
 loopback hosts or hosts explicitly listed in `DEBUG_AGENT_ENDPOINT_ALLOWED_HOSTS`
-(including across redirects). Starting without `DEBUG_AGENT_API_KEY` logs a
+(including across redirects). Every tool result and error is recursively
+redacted before reaching the LLM using the uniform `[REDACTED]` marker (and
+`get_active_sessions` replaces raw session IDs with their 8-character SHA-256
+prefix); redaction cannot be disabled. Starting without `DEBUG_AGENT_API_KEY` logs a
 one-line warning to stderr; it does not change behaviour.
 
 > **Upgrade note (breaking):** before this change the mutating tools above were

@@ -229,7 +229,7 @@ func (e *DebugEngine) runToolLoop(session *ChatSession, cb ChatCallback) {
 
 			result := ExecuteTool(toolName, args)
 			resultStr, _ := json.Marshal(result)
-			resultStrTrunc := string(resultStr)
+			resultStrTrunc := redactJSONPayload(string(resultStr))
 			if len(resultStrTrunc) > 12000 {
 				resultStrTrunc = resultStrTrunc[:12000]
 			}

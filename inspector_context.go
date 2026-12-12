@@ -126,9 +126,16 @@ func walkContext(c context.Context, values *[]map[string]any, visited map[uintpt
 	if typeName == "context.valueCtx" && rv.NumField() >= 3 {
 		key := readUnexportedField(rv, 1)
 		val := readUnexportedField(rv, 2)
+		keyStr := fmt.Sprintf("%v", key)
+		valStr := fmt.Sprintf("%v", val)
+		if isSensitiveKeyName(keyStr) {
+			valStr = redactedMask
+		} else {
+			valStr = redactString(valStr)
+		}
 		vEntry := map[string]any{
-			"key":   fmt.Sprintf("%v", key),
-			"value": fmt.Sprintf("%v", val),
+			"key":   keyStr,
+			"value": valStr,
 		}
 		if t := reflect.TypeOf(key); t != nil {
 			vEntry["key_type"] = t.String()
