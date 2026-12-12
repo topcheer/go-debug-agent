@@ -48,6 +48,11 @@ type AgentConfig struct {
 	// RateLimitPerMinute limits POST /api/chat per client IP (0 = unlimited).
 	RateLimitPerMinute int
 
+	// TrustedProxies is a comma-separated list of extra proxy IP addresses or
+	// CIDR prefixes (DEBUG_AGENT_TRUSTED_PROXIES) whose X-Forwarded-For header
+	// is trusted in addition to loopback and private-network direct peers.
+	TrustedProxies string
+
 	// AllowMutatingTools enables tools with side effects (trigger GC, change
 	// log level, clear caches, non-safe HTTP to the host app). Off by default:
 	// troubleshooting is read-only unless the operator opts in.
@@ -90,6 +95,7 @@ func DefaultConfig() *AgentConfig {
 		MaxHistoryMessages:     envInt("DEBUG_AGENT_MAX_HISTORY", 100),
 		MaxBodyBytes:           envInt("DEBUG_AGENT_MAX_BODY_BYTES", 1<<20),
 		RateLimitPerMinute:     envInt("DEBUG_AGENT_RATE_LIMIT", 60),
+		TrustedProxies:         getenv(trustedProxiesEnv),
 		AllowMutatingTools:     envBool("DEBUG_AGENT_ALLOW_MUTATING_TOOLS", false),
 		MetricsIntervalSeconds: envInt(metricsIntervalEnv, defaultMetricsInterval),
 		LLM: LLMConfig{

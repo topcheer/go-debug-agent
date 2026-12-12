@@ -95,7 +95,7 @@ var (
 // in-flight table and records it (RecordHTTPRequest) with its real duration;
 // calling it more than once is a no-op. Wrap your handlers with it:
 //
-//	end := debugagent.BeginRequest(r.Method, r.URL.Path, clientIP(r))
+//	end := debugagent.BeginRequest(r.Method, r.URL.Path, debugagent.ClientIP(r.RemoteAddr, r))
 //	defer end(status)
 func BeginRequest(method, path, client string) (end func(status int)) {
 	rec := &activeRequest{id: atomic.AddUint64(&activeSeq, 1), method: method, path: path, client: client, started: time.Now()}

@@ -144,7 +144,7 @@ The tracker only sees requests your app reports. Wrap handlers with `BeginReques
 request while it runs, then records it with its real duration) or call `RecordHTTPRequest` yourself:
 
 ```go
-end := debugagent.BeginRequest(r.Method, r.URL.Path, clientIP(r))
+end := debugagent.BeginRequest(r.Method, r.URL.Path, debugagent.ClientIP(r.RemoteAddr, r))
 defer end(status) // status = the response code you are about to write
 ```
 
@@ -409,6 +409,7 @@ agent.RegisterTool("check_redis", "Check Redis connection", nil, func(args map[s
 | `DEBUG_AGENT_MAX_HISTORY` | `100` | Stored messages per session (oldest whole rounds dropped) |
 | `DEBUG_AGENT_MAX_BODY_BYTES` | `1048576` | Request body limit for POST endpoints (413 beyond) |
 | `DEBUG_AGENT_RATE_LIMIT` | `60` | `POST /agent/api/chat` requests per client IP per minute (429 beyond) |
+| `DEBUG_AGENT_TRUSTED_PROXIES` | *(empty)* | Comma-separated extra proxy IPs or CIDR prefixes whose `X-Forwarded-For` header is trusted (in addition to loopback and private networks). Required when deployed behind a public reverse proxy, otherwise all clients share one rate-limit bucket |
 | `DEBUG_AGENT_ALLOW_MUTATING_TOOLS` | `false` | Opt in to tools with side effects: `trigger_gc`, `set_log_level`, `register_logger`, `clear_cache`, and non-GET/HEAD/OPTIONS requests through `test_endpoint` / `batch_test_endpoints` |
 | `DEBUG_AGENT_ENDPOINT_ALLOWED_HOSTS` | *(empty)* | Comma-separated extra hosts `test_endpoint` / `batch_test_endpoints` may target (exact host match, case-insensitive). Loopback is always allowed |
 | `DEBUG_AGENT_METRICS_INTERVAL_SECONDS` | `10` | Seconds between flight-recorder samples (720 kept = 2 h at the default); `0` disables metric history |
@@ -475,8 +476,14 @@ export DEBUG_AGENT_ENABLED=false                     # or switch it off entirely
 With a key set, present it as `Authorization: Bearer <key>`, `X-API-Key: <key>`,
 or open the UI as `/agent?api_key=<key>` (the page then sends it as a Bearer
 header). CORS becomes same-origin only unless `DEBUG_AGENT_CORS_ORIGIN` names an
-explicit origin. `POST /api/chat` is rate-limited per client IP (first
-`X-Forwarded-For` hop when behind a proxy — only trust it behind one you control).
+explicit origin. `POST /api/chat` is rate-limited per client IP resolved via
+`ClientIP(r.RemoteAddr, r)`: `X-Forwarded-For` is only honoured when the direct
+peer is loopback, private-network, or listed in `DEBUG_AGENT_TRUSTED_PROXIES`
+(walked right-to-left, skipping trusted proxies; `X-Real-IP` and other headers
+are ignored). When deploying behind a public reverse proxy (CDN, cloud load
+balancer, etc.), you must add the proxy's IP or CIDR range to
+`DEBUG_AGENT_TRUSTED_PROXIES`, otherwise every client is counted as the proxy's
+address and shares a single rate-limit quota.
 
 ## Run the Demo
 

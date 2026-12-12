@@ -158,10 +158,19 @@ func TestChatRateLimitPerIP(t *testing.T) {
 			t.Errorf("request %d = %d, want %d", i+1, rec.Code, w)
 		}
 	}
-	// A different client IP has its own budget.
-	rec := doRequest(t, h, http.MethodPost, "/agent/api/chat", big, map[string]string{"X-Forwarded-For": "203.0.113.9"})
+	// Spoofing X-Forwarded-For from the same untrusted public peer (192.0.2.1) must not bypass the limit.
+	spoofed := doRequest(t, h, http.MethodPost, "/agent/api/chat", big, map[string]string{"X-Forwarded-For": "203.0.113.9"})
+	if spoofed.Code != http.StatusTooManyRequests {
+		t.Errorf("spoofed XFF from untrusted peer = %d, want 429", spoofed.Code)
+	}
+	// A different client IP behind a trusted proxy gets its own budget.
+	req := httptest.NewRequest(http.MethodPost, "/agent/api/chat", strings.NewReader(big))
+	req.RemoteAddr = "127.0.0.1:4444"
+	req.Header.Set("X-Forwarded-For", "203.0.113.9")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
 	if rec.Code == http.StatusTooManyRequests {
-		t.Errorf("other IP = 429, want its own budget")
+		t.Errorf("other IP via trusted proxy = 429, want its own budget")
 	}
 }
 
@@ -171,8 +180,14 @@ func TestClientIPIgnoresPortAndHonoursForwardedFor(t *testing.T) {
 	if got := clientIP(req); got != "198.51.100.7" {
 		t.Errorf("clientIP = %q, want host without port", got)
 	}
+	// Untrusted public peer: X-Forwarded-For is ignored.
 	req.Header.Set("X-Forwarded-For", "203.0.113.5, 10.0.0.1")
+	if got := clientIP(req); got != "198.51.100.7" {
+		t.Errorf("clientIP from untrusted peer with XFF = %q, want direct peer 198.51.100.7", got)
+	}
+	// Trusted private peer: walks XFF right-to-left skipping trusted 10.0.0.1.
+	req.RemoteAddr = "10.0.0.2:4444"
 	if got := clientIP(req); got != "203.0.113.5" {
-		t.Errorf("clientIP with XFF = %q, want first hop", got)
+		t.Errorf("clientIP from trusted peer with XFF = %q, want 203.0.113.5", got)
 	}
 }

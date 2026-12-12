@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -36,6 +35,7 @@ func Middleware(config *AgentConfig) http.Handler {
 	configureRuntimeSwitch(cfg)
 	base := cfg.BasePath
 	limiter := newRateLimiter(cfg.RateLimitPerMinute)
+	trustedProxies := parseTrustedProxies(cfg.TrustedProxies)
 
 	mux := http.NewServeMux()
 
@@ -59,7 +59,7 @@ func Middleware(config *AgentConfig) http.Handler {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if !limiter.allow(clientIP(r)) {
+		if !limiter.allow(trustedProxies.resolveClientIP(r.RemoteAddr, r)) {
 			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "rate limit exceeded, retry later"})
 			return
 		}
@@ -208,20 +208,10 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// clientIP prefers the first X-Forwarded-For hop (set by your proxy) and falls
-// back to the remote address. Spoofable when not behind a trusted proxy.
+// clientIP delegates to the exported ClientIP helper so all client-address
+// lookups share a single implementation.
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if i := strings.IndexByte(xff, ','); i >= 0 {
-			return strings.TrimSpace(xff[:i])
-		}
-		return strings.TrimSpace(xff)
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+	return ClientIP(r.RemoteAddr, r)
 }
 
 // rateLimiter is a fixed-window per-IP limiter (requests per minute).
