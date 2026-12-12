@@ -207,7 +207,7 @@ defer end(status) // status = the response code you are about to write
 | Tool | Description |
 |------|-------------|
 | `get_http_client_config` | Effective defaults of the runtime's default outbound HTTP client (timeouts, keep-alive, pool sizes, proxy, redirects, TLS) with warnings for missing timeouts; no network I/O |
-| `get_http_transport_stats` | http.Transport pool stats (MaxIdleConns, idle connections per host) |
+| `get_http_transport_stats` | http.Transport pool settings and request stats; live idle-connection counts are `null` with a `note` (net/http exposes no public concurrency-safe API for them) |
 | `get_outbound_summary` | Aggregated outbound HTTP call stats (total, avg latency, error rate, top hosts) |
 
 ### File Descriptor Inspector
