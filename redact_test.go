@@ -10,10 +10,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func registerTempTool(t *testing.T, name string, fn ToolFunc) {
@@ -662,5 +665,202 @@ func TestNoDisableRedactionSwitchExists(t *testing.T) {
 				t.Errorf("AgentConfig exposes forbidden redaction-bypass field %q", cfgType.Field(i).Name)
 			}
 		}
+	}
+}
+
+func TestRedactPreservesGoTypesAndIdentityWhenUnchanged(t *testing.T) {
+	initInspectors()
+
+	type innerInfo struct {
+		Host   string
+		Port   int
+		Ratio  float64
+		Counts map[string]int
+	}
+	type outerInfo struct {
+		Name      string
+		CreatedAt time.Time
+		Tags      []string
+		Fixed     [2]string
+		Inner     innerInfo
+	}
+
+	now := time.Date(2026, 12, 13, 1, 2, 3, 0, time.UTC)
+	byState := map[string]int{"ESTABLISHED": 5, "LISTEN": 2}
+	tags := []string{"alpha", "beta"}
+	fixed := [2]string{"x", "y"}
+	ratio := 3.14159
+	nested := outerInfo{
+		Name:      "orders",
+		CreatedAt: now,
+		Tags:      tags,
+		Fixed:     fixed,
+		Inner: innerInfo{
+			Host:   "127.0.0.1",
+			Port:   8080,
+			Ratio:  ratio,
+			Counts: byState,
+		},
+	}
+	nestedPtr := &nested
+
+	// 1. Direct redactValue checks: DeepEqual + identical dynamic type + same reference where applicable.
+	cases := []struct {
+		name string
+		val  any
+	}{
+		{"map[string]int", byState},
+		{"[]string", tags},
+		{"[2]string", fixed},
+		{"nested struct", nested},
+		{"*nested struct", nestedPtr},
+		{"time.Time", now},
+		{"float64", ratio},
+	}
+	for _, tc := range cases {
+		out := redactValue(tc.val)
+		if reflect.TypeOf(out) != reflect.TypeOf(tc.val) {
+			t.Errorf("%s: type changed from %T to %T", tc.name, tc.val, out)
+			continue
+		}
+		if !reflect.DeepEqual(out, tc.val) {
+			t.Errorf("%s: value changed from %#v to %#v", tc.name, tc.val, out)
+		}
+	}
+
+	// Verify exact identity (no unnecessary copy/re-allocation) on reference types.
+	if outMap, ok := redactValue(byState).(map[string]int); !ok || reflect.ValueOf(outMap).Pointer() != reflect.ValueOf(byState).Pointer() {
+		t.Errorf("clean map[string]int did not preserve original map identity")
+	}
+	if outSlice, ok := redactValue(tags).([]string); !ok || reflect.ValueOf(outSlice).Pointer() != reflect.ValueOf(tags).Pointer() {
+		t.Errorf("clean []string did not preserve original slice identity")
+	}
+	if outPtr, ok := redactValue(nestedPtr).(*outerInfo); !ok || outPtr != nestedPtr {
+		t.Errorf("clean *outerInfo did not preserve original pointer identity")
+	}
+
+	// 2. Through ExecuteTool registry exit path: nested typed values keep exact Go types.
+	registerTempTool(t, "m3_clean_types_probe", func(args map[string]any) (any, error) {
+		return map[string]any{
+			"by_state": byState,
+			"tags":     tags,
+			"nested":   nested,
+			"ptr":      nestedPtr,
+			"ts":       now,
+			"ratio":    ratio,
+		}, nil
+	})
+	res, ok := ExecuteTool("m3_clean_types_probe", nil).(map[string]any)
+	if !ok {
+		t.Fatalf("ExecuteTool returned %T, want map[string]any", res)
+	}
+	if _, ok := res["by_state"].(map[string]int); !ok {
+		t.Errorf("res[by_state] has type %T, want map[string]int", res["by_state"])
+	}
+	if _, ok := res["tags"].([]string); !ok {
+		t.Errorf("res[tags] has type %T, want []string", res["tags"])
+	}
+	if _, ok := res["nested"].(outerInfo); !ok {
+		t.Errorf("res[nested] has type %T, want outerInfo", res["nested"])
+	}
+	if gotPtr, ok := res["ptr"].(*outerInfo); !ok || gotPtr != nestedPtr {
+		t.Errorf("res[ptr] = %T (%p), want *outerInfo (%p)", res["ptr"], gotPtr, nestedPtr)
+	}
+	if _, ok := res["ts"].(time.Time); !ok {
+		t.Errorf("res[ts] has type %T, want time.Time", res["ts"])
+	}
+	if _, ok := res["ratio"].(float64); !ok {
+		t.Errorf("res[ratio] has type %T, want float64", res["ratio"])
+	}
+}
+
+func TestRedactConvertsTypedMapOnlyWhenSecretPresent(t *testing.T) {
+	initInspectors()
+
+	// Sensitive key inside map[string]int must widen to map[string]any with "[REDACTED]" value.
+	dirty := map[string]int{"token": 12345, "active": 3}
+	out := redactValue(dirty)
+	outMap, ok := out.(map[string]any)
+	if !ok {
+		t.Fatalf("dirty map[string]int returned %T, want map[string]any", out)
+	}
+	if outMap["token"] != "[REDACTED]" {
+		t.Errorf("outMap[token] = %#v, want [REDACTED]", outMap["token"])
+	}
+	if outMap["active"] != 3 {
+		t.Errorf("outMap[active] = %#v, want 3", outMap["active"])
+	}
+	// Original input map must not be mutated.
+	if dirty["token"] != 12345 {
+		t.Errorf("original dirty map was mutated: %v", dirty)
+	}
+
+	// Metadata-exempt key inside map[string]int must stay map[string]int.
+	meta := map[string]int{"token_count": 7, "active": 3}
+	metaOut := redactValue(meta)
+	if _, ok := metaOut.(map[string]int); !ok {
+		t.Errorf("metadata-only map[string]int returned %T, want map[string]int", metaOut)
+	}
+}
+
+func TestRedactJSONPayloadPreservesFormattingWhenUnchanged(t *testing.T) {
+	pretty := "{\n  \"z_key\": 1.00,\n  \"a_key\": \"hello\",\n  \"counts\": { \"ESTABLISHED\": 3, \"LISTEN\": 1 }\n}"
+
+	if got := redactJSONPayload(pretty); got != pretty {
+		t.Errorf("redactJSONPayload altered clean JSON:\ngot:  %q\nwant: %q", got, pretty)
+	}
+	if got := redactString(pretty); got != pretty {
+		t.Errorf("redactString altered clean JSON:\ngot:  %q\nwant: %q", got, pretty)
+	}
+
+	dirty := "{\n  \"z_key\": 1.00,\n  \"api_key\": \"SENTINEL_PRETTY_KEY\"\n}"
+	redacted := redactJSONPayload(dirty)
+	if strings.Contains(redacted, "SENTINEL_PRETTY_KEY") || !strings.Contains(redacted, "[REDACTED]") {
+		t.Errorf("redactJSONPayload did not redact dirty JSON: %q", redacted)
+	}
+}
+
+func TestTCPStatesToolPreservesByStateMapTypeWithSyntheticProc(t *testing.T) {
+	initInspectors()
+
+	dir := t.TempDir()
+	procFile := filepath.Join(dir, "tcp")
+	procContent := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n" +
+		"   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1001 1 0 100 0 0 10 0\n" +
+		"   1: 0100007F:1F90 0200000A:C350 01 00000000:00000000 00:00000000 00000000     0        0 1002 1 0 100 0 0 10 0\n"
+	if err := os.WriteFile(procFile, []byte(procContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	netstatFile := filepath.Join(dir, "netstat.txt")
+	netstatContent := "Active Internet connections (including servers)\n" +
+		"Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)\n" +
+		"tcp4       0      0  127.0.0.1.8080         *.*                    LISTEN\n" +
+		"tcp4       0      0  127.0.0.1.8080         10.0.0.2.50000         ESTABLISHED\n"
+	if err := os.WriteFile(netstatFile, []byte(netstatContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	oldPaths := procNetTCPPaths
+	oldCmd := netstatCommand
+	procNetTCPPaths = []string{procFile}
+	netstatCommand = []string{"/bin/cat", netstatFile}
+	t.Cleanup(func() {
+		procNetTCPPaths = oldPaths
+		netstatCommand = oldCmd
+	})
+
+	res, ok := ExecuteTool("get_tcp_connection_states", map[string]any{"limit": 3.0}).(map[string]any)
+	if !ok {
+		t.Fatalf("get_tcp_connection_states returned %T, want map[string]any", res)
+	}
+	if res["available"] != true {
+		t.Fatalf("expected available=true with synthetic TCP input, got %v", res)
+	}
+	byState, ok := res["by_state"].(map[string]int)
+	if !ok {
+		t.Fatalf("by_state has type %T, want map[string]int: %v", res["by_state"], res)
+	}
+	if byState["LISTEN"] != 1 || byState["ESTABLISHED"] != 1 {
+		t.Errorf("by_state = %v, want LISTEN=1 ESTABLISHED=1", byState)
 	}
 }
