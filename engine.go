@@ -131,6 +131,11 @@ func (e *DebugEngine) ClearSession(sessionID string) {
 func (e *DebugEngine) runToolLoop(session *ChatSession, cb ChatCallback) {
 	maxRounds := e.config.LLM.MaxToolRounds
 	emptyRetried := false // guard against infinite empty-response loop
+	systemPrompt := e.systemPrompt
+	if e.promptBuilder != nil {
+		systemPrompt = e.promptBuilder.Build()
+	}
+	tools := AllSchemas()
 
 	for round := 0; round < maxRounds; round++ {
 		// Context compression check
@@ -145,7 +150,7 @@ func (e *DebugEngine) runToolLoop(session *ChatSession, cb ChatCallback) {
 
 		// Build messages with system prompt
 		messages := make([]chatMessage, 0, len(session.Messages)+1)
-		messages = append(messages, chatMessage{Role: "system", Content: e.systemPrompt})
+		messages = append(messages, chatMessage{Role: "system", Content: systemPrompt})
 		messages = append(messages, session.Messages...)
 
 		// Stream the response
@@ -175,7 +180,7 @@ func (e *DebugEngine) runToolLoop(session *ChatSession, cb ChatCallback) {
 		}
 
 		toolChoice := "auto"
-		e.llm.ChatStream(messages, AllSchemas(), toolChoice, handler)
+		e.llm.ChatStream(messages, tools, toolChoice, handler)
 		wg.Wait()
 
 		if hadError {
@@ -236,7 +241,7 @@ func (e *DebugEngine) runToolLoop(session *ChatSession, cb ChatCallback) {
 
 	// Max rounds — force final summary
 	finalMessages := make([]chatMessage, 0, len(session.Messages)+2)
-	finalMessages = append(finalMessages, chatMessage{Role: "system", Content: e.systemPrompt})
+	finalMessages = append(finalMessages, chatMessage{Role: "system", Content: systemPrompt})
 	finalMessages = append(finalMessages, session.Messages...)
 	finalMessages = append(finalMessages, chatMessage{
 		Role: "system",

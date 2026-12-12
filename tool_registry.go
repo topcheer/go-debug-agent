@@ -3,7 +3,9 @@ package debugagent
 import (
 	"fmt"
 	"os"
+	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
@@ -50,6 +52,7 @@ func (t *ToolDefinition) Schema() map[string]any {
 			required = append(required, pname)
 		}
 	}
+	sort.Strings(required)
 	return map[string]any{
 		"type": "function",
 		"function": map[string]any{
@@ -69,7 +72,12 @@ func (t *ToolDefinition) Schema() map[string]any {
 var registry = &ToolRegistry{}
 
 type ToolRegistry struct {
-	tools map[string]*ToolDefinition
+	mu                  sync.RWMutex
+	tools               map[string]*ToolDefinition
+	version             uint64
+	cachedSchemas       []map[string]any
+	cachedVersion       uint64
+	cachedAllowMutating bool
 }
 
 func init() {
@@ -88,6 +96,7 @@ func RegisterMutatingTool(name, description string, params map[string]ToolParam,
 }
 
 func register(name, description string, params map[string]ToolParam, fn ToolFunc, mutating bool) {
+	registry.mu.Lock()
 	registry.tools[name] = &ToolDefinition{
 		Name:        name,
 		Description: description,
@@ -95,10 +104,28 @@ func register(name, description string, params map[string]ToolParam, fn ToolFunc
 		Params:      params,
 		Mutating:    mutating,
 	}
+	registry.version++
+	registry.cachedSchemas = nil
+	registry.mu.Unlock()
+}
+
+// registryRevision returns the current registry version and mutating-tools
+// flag so derived caches (such as the system prompt) can invalidate cleanly.
+func registryRevision() (uint64, bool) {
+	registry.mu.RLock()
+	v := registry.version
+	registry.mu.RUnlock()
+	return v, allowMutating.Load()
 }
 
 // SetAllowMutating toggles mutating tools for the global registry.
-func SetAllowMutating(allowed bool) { allowMutating.Store(allowed) }
+func SetAllowMutating(allowed bool) {
+	if allowMutating.Swap(allowed) != allowed {
+		registry.mu.Lock()
+		registry.cachedSchemas = nil
+		registry.mu.Unlock()
+	}
+}
 
 // MutatingAllowed reports whether mutating tools are currently enabled.
 func MutatingAllowed() bool { return allowMutating.Load() }
@@ -115,17 +142,49 @@ func SafeHTTPMethod(method string) bool {
 	return false
 }
 
-// AllSchemas returns schemas for all tools the LLM may call: mutating tools
-// are omitted while they are disabled.
+// AllSchemas returns schemas for all tools the LLM may call, sorted by tool
+// name and cached until the registry or mutating-tools toggle changes.
+// Mutating tools are omitted while they are disabled.
 func AllSchemas() []map[string]any {
-	result := make([]map[string]any, 0, len(registry.tools))
 	allowed := allowMutating.Load()
-	for _, t := range registry.tools {
+
+	registry.mu.RLock()
+	if registry.cachedSchemas != nil &&
+		registry.cachedVersion == registry.version &&
+		registry.cachedAllowMutating == allowed {
+		cached := registry.cachedSchemas
+		registry.mu.RUnlock()
+		return cached
+	}
+	registry.mu.RUnlock()
+
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+
+	allowed = allowMutating.Load()
+	if registry.cachedSchemas != nil &&
+		registry.cachedVersion == registry.version &&
+		registry.cachedAllowMutating == allowed {
+		return registry.cachedSchemas
+	}
+
+	names := make([]string, 0, len(registry.tools))
+	for name, t := range registry.tools {
 		if t.Mutating && !allowed {
 			continue
 		}
-		result = append(result, t.Schema())
+		names = append(names, name)
 	}
+	sort.Strings(names)
+
+	result := make([]map[string]any, 0, len(names))
+	for _, name := range names {
+		result = append(result, registry.tools[name].Schema())
+	}
+
+	registry.cachedSchemas = result
+	registry.cachedVersion = registry.version
+	registry.cachedAllowMutating = allowed
 	return result
 }
 
@@ -133,7 +192,9 @@ func AllSchemas() []map[string]any {
 // returned as a structured {"error": ...} result so one bad tool never takes
 // down the request or the host process.
 func ExecuteTool(name string, args map[string]any) (result any) {
+	registry.mu.RLock()
 	tool, ok := registry.tools[name]
+	registry.mu.RUnlock()
 	if !ok {
 		return map[string]any{"error": "Unknown tool: " + name}
 	}
@@ -153,11 +214,14 @@ func ExecuteTool(name string, args map[string]any) (result any) {
 	return result
 }
 
-// ToolNames returns all registered tool names.
+// ToolNames returns all registered tool names sorted alphabetically.
 func ToolNames() []string {
+	registry.mu.RLock()
 	names := make([]string, 0, len(registry.tools))
 	for name := range registry.tools {
 		names = append(names, name)
 	}
+	registry.mu.RUnlock()
+	sort.Strings(names)
 	return names
 }
