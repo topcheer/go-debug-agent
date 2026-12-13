@@ -29,6 +29,9 @@ func NewDebugEngine(config *AgentConfig) *DebugEngine {
 	if config.ToolTimeoutSeconds > 0 {
 		SetToolTimeout(time.Duration(config.ToolTimeoutSeconds) * time.Second)
 	}
+	if config.ToolResultMaxChars > 0 {
+		SetToolResultMaxChars(config.ToolResultMaxChars)
+	}
 	startMetricSampler(config.MetricsIntervalSeconds)
 	warnIfUnauthenticated(config)
 	engine := &DebugEngine{
@@ -266,14 +269,7 @@ type parsedToolCall struct {
 	mutating bool
 }
 
-func formatEngineToolResult(result any) string {
-	resultStr, _ := json.Marshal(result)
-	resultStrTrunc := redactJSONPayload(string(resultStr))
-	if len(resultStrTrunc) > 12000 {
-		resultStrTrunc = resultStrTrunc[:12000]
-	}
-	return resultStrTrunc
-}
+// formatEngineToolResult lives in tool_result_format.go (M6 budgeted trimming).
 
 // executeToolCalls runs contiguous read-only tool calls concurrently (up to
 // maxConcurrentReadOnlyTools) and mutating calls serially, always emitting

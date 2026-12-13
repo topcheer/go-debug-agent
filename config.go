@@ -63,6 +63,11 @@ type AgentConfig struct {
 	// declare a higher limit (e.g. take_heap_snapshot at 120s).
 	ToolTimeoutSeconds int
 
+	// ToolResultMaxChars is the character budget for a tool result written into
+	// the conversation (DEBUG_AGENT_TOOL_RESULT_MAX_CHARS, default 12000,
+	// clamped to 1000..100000). Larger results are trimmed by shape.
+	ToolResultMaxChars int
+
 	// MetricsIntervalSeconds is the cadence of the flight recorder that feeds
 	// get_metric_history / get_metric_trends (default 10; 720 samples are
 	// kept, 2 hours at the default). 0 disables sampling; the tools then say so.
@@ -103,6 +108,7 @@ func DefaultConfig() *AgentConfig {
 		TrustedProxies:         getenv(trustedProxiesEnv),
 		AllowMutatingTools:     envBool("DEBUG_AGENT_ALLOW_MUTATING_TOOLS", false),
 		ToolTimeoutSeconds:     envPositiveInt(toolTimeoutEnv, defaultToolTimeoutSeconds),
+		ToolResultMaxChars:     toolResultMaxCharsFromEnv(),
 		MetricsIntervalSeconds: envInt(metricsIntervalEnv, defaultMetricsInterval),
 		LLM: LLMConfig{
 			BaseURL:             envOrDefault("LLM_BASE_URL", "https://open.bigmodel.cn/api/coding/paas/v4"),

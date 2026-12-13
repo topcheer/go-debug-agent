@@ -413,6 +413,7 @@ agent.RegisterTool("check_redis", "Check Redis connection", nil, func(args map[s
 | `DEBUG_AGENT_ALLOW_MUTATING_TOOLS` | `false` | Opt in to tools with side effects: `trigger_gc`, `set_log_level`, `register_logger`, `clear_cache`, and non-GET/HEAD/OPTIONS requests through `test_endpoint` / `batch_test_endpoints` |
 | `DEBUG_AGENT_ENDPOINT_ALLOWED_HOSTS` | *(empty)* | Comma-separated extra hosts `test_endpoint` / `batch_test_endpoints` may target (exact host match, case-insensitive). Loopback is always allowed |
 | `DEBUG_AGENT_TOOL_TIMEOUT_SECONDS` | `30` | Default per-tool execution timeout backstop in seconds (timed-out calls return `{"error": "tool '<name>' timed out after <N> seconds"}`; heavy tools such as `take_heap_snapshot` declare a 120 s limit) |
+| `DEBUG_AGENT_TOOL_RESULT_MAX_CHARS` | `12000` | Character budget for a tool result written into the conversation (clamped to `1000`–`100000`). Results within budget are sent unchanged; larger ones are trimmed by shape (see [Tool result budget](#tool-result-budget)) |
 | `DEBUG_AGENT_METRICS_INTERVAL_SECONDS` | `10` | Seconds between flight-recorder samples (720 kept = 2 h at the default); `0` disables metric history |
 
 ### Troubleshooting is read-only by default
@@ -507,6 +508,35 @@ conversation turn.
 - **Concurrency**: when the model requests multiple tool calls in one turn,
   contiguous read-only calls run concurrently (max `4` in flight) and results
   are returned in exact call order; mutating calls run serially.
+
+### Tool result budget
+
+Every tool result is serialized, redacted, and measured in **characters** (not
+bytes) against `DEBUG_AGENT_TOOL_RESULT_MAX_CHARS` (default `12000`, clamped to
+`1000`–`100000`; unset or invalid falls back to `12000`).
+
+- **Within budget the result is sent unchanged** - no keys are added, so a 2 KB
+  list of 60 short items stays complete.
+- **Over budget** the result is trimmed by shape, never cut at a byte offset, so
+  the model always receives valid JSON. Rounds are tried in order with array keep
+  size `20`, `10`, `5`, `2`; each round restarts from the original result and the
+  first round that fits wins. Within a round, recursively at every level:
+  an array with more than `50` items keeps its first K items and its containing
+  object gains a sibling `<field>_truncated` key with the omitted count; a string
+  value longer than `2000` characters keeps its first `2000` characters followed
+  by `… [truncated, total N chars]`; any object or array at level `7` or deeper
+  (the top level is `1`) becomes `[object, depth limit]`.
+- **Top level after trimming**: an object gains `"truncated": true`; an array
+  becomes `{"items": [...], "items_truncated": N, "truncated": true}`; a string
+  becomes `{"result": "first 2000 chars… [truncated, total N chars]",
+  "truncated": true}`. Numbers, booleans and null never exceed the budget.
+- **Fallback**: if even the keep-`2` round exceeds the budget, the result becomes
+  `{"error": "result too large", "chars": N, "preview": "..."}` where the
+  preview is the first `2000` characters (or `budget − 400` when the budget is
+  below `2400`) of the original followed by `…`. Half a JSON document is never
+  emitted.
+- Tools' own `truncated` / `<field>_truncated` keys are kept as-is when nothing
+  was trimmed; after trimming the formatter's values win.
 
 ## Run the Demo
 
