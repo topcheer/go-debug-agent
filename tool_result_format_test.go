@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -655,6 +656,130 @@ func TestToolResultEncoderDoesNotEscapeNonASCII(t *testing.T) {
 	_ = enc.Encode(map[string]string{"k": "汉字😀"})
 	if !strings.Contains(buf.String(), "汉字😀") {
 		t.Errorf("json.Encoder escapes non-ASCII: %s", buf.String())
+	}
+	SetToolResultMaxChars(0)
+}
+
+// ─── Rework after the leader's independent verification (ruler 34 vectors) ───
+
+func TestToolResultKeyCollisionIsOrderIndependent(t *testing.T) {
+	SetToolResultMaxChars(2500)
+	defer SetToolResultMaxChars(0)
+
+	// A tool's own "truncated" and "rows_truncated" keys must lose to the
+	// formatter's generated keys regardless of Go's map iteration order.
+	items := make([]map[string]any, 0, 100)
+	for i := 0; i < 100; i++ {
+		items = append(items, map[string]any{"id": i, "pad": strings.Repeat("p", 50)})
+	}
+
+	for run := 0; run < 50; run++ {
+		// Rebuild the map each run so the iteration order differs.
+		conflict := map[string]any{}
+		conflict["rows"] = items
+		conflict["truncated"] = "stale"
+		conflict["rows_truncated"] = 999
+		out := formatEngineToolResult(conflict)
+		p := decodeGeneric(t, out).(map[string]any)
+		if p["rows_truncated"] != json.Number("80") {
+			t.Fatalf("run %d: rows_truncated = %v, want 80 (original key overwrote the generated one)", run, p["rows_truncated"])
+		}
+		if p["truncated"] != true {
+			t.Fatalf("run %d: truncated = %v, want true", run, p["truncated"])
+		}
+	}
+}
+
+func TestToolResultEnvMustBeExactlyAnInteger(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want int
+	}{
+		{"+500", minToolResultMaxChars},      // +500 is the integer 500 -> clamped to 1000
+		{"0500", minToolResultMaxChars},      // leading zeros are the integer 500 -> clamped to 1000
+		{" 500 ", defaultToolResultMaxChars}, // whitespace is not trimmed -> not an integer
+		{"1_000", defaultToolResultMaxChars}, // underscore is not an integer
+		{"1500.7", defaultToolResultMaxChars},
+		{"1.0", defaultToolResultMaxChars},
+		{"1e3", defaultToolResultMaxChars},
+		{"abc", defaultToolResultMaxChars},
+		{"", defaultToolResultMaxChars},
+		{"1200", 1200},
+		{"-5", minToolResultMaxChars},
+		{"999999", maxToolResultMaxChars},
+		{"１２００", defaultToolResultMaxChars}, // non-ASCII digits are not integers
+	}
+	for _, tc := range cases {
+		t.Run("env="+tc.raw, func(t *testing.T) {
+			if got := parseToolResultMaxChars(tc.raw); got != tc.want {
+				t.Errorf("parseToolResultMaxChars(%q) = %d, want %d", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestToolResultTopLevelStringFallsStraightBackWhenWrapperDoesNotFit(t *testing.T) {
+	// The {"result","truncated"} wrapper for a top-level string is about 2050
+	// characters. When it does not fit, the fallback object is returned; the
+	// bare trimmed string is never returned (rule 5).
+	for _, budget := range []int{1000, 1500, 2032, 2040, 2050, 2061, 2100, 2400} {
+		SetToolResultMaxChars(budget)
+		out := formatEngineToolResult(strings.Repeat("t", 9000))
+		if n := utf8.RuneCountInString(out); n > budget {
+			t.Errorf("budget %d: output has %d chars, want <= %d", budget, n, budget)
+		}
+		p := decodeGeneric(t, out)
+		obj, ok := p.(map[string]any)
+		if !ok {
+			t.Errorf("budget %d: output is %T, want an object: %s", budget, p, out[:min(80, len(out))])
+			continue
+		}
+		// Either the rule-5 wrapper or the fallback; nothing else.
+		isWrapper := obj["result"] != nil && obj["truncated"] == true
+		isFallback := obj["error"] == "result too large"
+		if !isWrapper && !isFallback {
+			t.Errorf("budget %d: neither wrapper nor fallback, keys %v", budget, sortedKeysOf(obj))
+		}
+	}
+	SetToolResultMaxChars(0)
+}
+
+func sortedKeysOf(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func TestToolResultFallbackHalvesPreviewUntilItFits(t *testing.T) {
+	// A payload of only double quotes: JSON escaping doubles every character,
+	// so the first fallback object can still exceed the budget. The preview must
+	// be halved and rebuilt until the object fits. These budgets are low enough
+	// that every shape round fails (a 9000-quote string stays over budget even
+	// after the 2000-char string rule), so the fallback is what is exercised.
+	for _, budget := range []int{1000, 1100, 1200, 1500} {
+		SetToolResultMaxChars(budget)
+		out := formatEngineToolResult(map[string]any{"body": strings.Repeat(`"`, 9000)})
+		if n := utf8.RuneCountInString(out); n > budget {
+			t.Errorf("budget %d: fallback output has %d chars, want <= %d", budget, n, budget)
+		}
+		p := decodeGeneric(t, out).(map[string]any)
+		if p["error"] != "result too large" {
+			t.Errorf("budget %d: expected fallback, got %v", budget, sortedKeysOf(p))
+		}
+		preview, ok := p["preview"].(string)
+		if !ok {
+			t.Errorf("budget %d: fallback lacks a string preview", budget)
+			continue
+		}
+		if !strings.HasSuffix(preview, "…") {
+			t.Errorf("budget %d: preview does not end with an ellipsis", budget)
+		}
+		if set := strings.Join(sortedKeysOf(p), ","); set != "chars,error,preview" {
+			t.Errorf("budget %d: fallback keys = %s", budget, set)
+		}
 	}
 	SetToolResultMaxChars(0)
 }

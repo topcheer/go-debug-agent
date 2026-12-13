@@ -3,6 +3,8 @@ package debugagent
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
@@ -49,17 +51,21 @@ func SetToolResultMaxChars(n int) {
 
 // parseToolResultMaxChars implements the shared clamping rules: below 1000 ->
 // 1000, above 100000 -> 100000, not a number -> 12000, unset -> 12000.
+// integerEnvRe matches exactly an optional sign followed by ASCII digits, with
+// no surrounding whitespace (leader's ruling: " 500 ", "1_000", "1.0", "1e3"
+// and non-ASCII digits are NOT integers).
+var integerEnvRe = regexp.MustCompile(`^[+-]?[0-9]+$`)
+
+// parseToolResultMaxChars implements the shared rules: an integer is clamped
+// (below 1000 -> 1000, above 100000 -> 100000); unset, empty or anything that
+// is not exactly an integer (floats, whitespace, underscores, non-ASCII digits)
+// -> 12000. The value is never trimmed.
 func parseToolResultMaxChars(raw string) int {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	if !integerEnvRe.MatchString(raw) {
 		return defaultToolResultMaxChars
 	}
-	var n int
-	if _, err := fmt.Sscanf(raw, "%d", &n); err != nil {
-		return defaultToolResultMaxChars
-	}
-	// Reject values with trailing non-numeric text (e.g. "1.5", "12abc").
-	if fmt.Sprint(n) != raw && !(strings.HasPrefix(raw, "-") && fmt.Sprint(n) == raw) {
+	n, err := strconv.Atoi(raw)
+	if err != nil {
 		return defaultToolResultMaxChars
 	}
 	return clampToolResultMaxChars(n)
@@ -115,19 +121,21 @@ func formatEngineToolResult(result any) string {
 // formatTrimmedToolResult applies the shape-trimming rounds to an already
 // serialized + redacted final-form string that exceeds the budget.
 func formatTrimmedToolResult(finalForm string, budget int) string {
-	// A top-level string cannot be parsed into a shape tree usefully: apply the
-	// string rule directly.
-	if len(finalForm) >= 2 && strings.HasPrefix(finalForm, "\"") {
+	// A top-level string gets the {"result","truncated"} wrapper; when that
+	// object does not fit the budget, go straight to the fallback. The bare
+	// trimmed string is never returned (rule 5).
+	if strings.HasPrefix(finalForm, "\"") {
 		var topString string
 		if err := json.Unmarshal([]byte(finalForm), &topString); err == nil {
 			out := map[string]any{
 				"result":    truncateRunes(topString, longStringChars) + truncatedSuffix(utf8.RuneCountInString(topString)),
 				"truncated": true,
 			}
-			if encoded, err := json.Marshal(out); err == nil && utf8.RuneCountInString(string(encoded)) <= budget {
-				return string(encoded)
+			if encoded, err := marshalToolResult(out); err == nil && utf8.RuneCountInString(encoded) <= budget {
+				return encoded
 			}
 		}
+		return toolResultFallback(finalForm, budget)
 	}
 
 	for _, keep := range trimRounds {
@@ -207,6 +215,9 @@ func shapeTrimValue(v any, keep, level int) (any, bool) {
 		}
 		outObj := make(map[string]any, len(val))
 		changed := false
+		// Pass 1: copy every original key (trimming its value). Generated keys are
+		// written only in pass 2, so a tool's own "rows_truncated" key can never
+		// overwrite the formatter's value whatever the map iteration order is.
 		for k, elem := range val {
 			if arr, ok := elem.([]any); ok && len(arr) > arrayTrimThreshold && level < depthLimit {
 				// Field stays an array; the sibling key records the omission.
@@ -216,13 +227,18 @@ func shapeTrimValue(v any, keep, level int) (any, bool) {
 					outArr = append(outArr, t)
 				}
 				outObj[k] = outArr
-				outObj[k+"_truncated"] = len(arr) - keep
 				changed = true
 				continue
 			}
 			t, c := shapeTrimValue(elem, keep, level+1)
 			outObj[k] = t
 			changed = changed || c
+		}
+		// Pass 2: the formatter's sibling keys win over the tool's own keys.
+		for k, elem := range val {
+			if arr, ok := elem.([]any); ok && len(arr) > arrayTrimThreshold && level < depthLimit {
+				outObj[k+"_truncated"] = len(arr) - keep
+			}
 		}
 		return outObj, changed
 	case []any:
@@ -279,28 +295,32 @@ func toolResultFallback(finalForm string, budget int) string {
 	keep := fallbackCharsKept
 	if budget < 2400 {
 		keep = budget - fallbackReserve
-		if keep < 0 {
-			keep = 0
+	}
+	if keep < 0 {
+		keep = 0
+	}
+	// Build the fallback object; if JSON escaping inflates the preview past the
+	// budget (e.g. a payload full of quotes), halve the preview and rebuild,
+	// repeating until the object fits. Never emit half a JSON document.
+	for {
+		preview := truncateRunes(finalForm, keep) + "…"
+		out := map[string]any{
+			"error":   "result too large",
+			"chars":   chars,
+			"preview": preview,
 		}
-	}
-	preview := truncateRunes(finalForm, keep) + "…"
-	out := map[string]any{
-		"error":   "result too large",
-		"chars":   chars,
-		"preview": preview,
-	}
-	encoded, err := json.Marshal(out)
-	if err != nil {
-		// Unreachable for this fixed structure; keep the never-half-JSON promise.
-		return fmt.Sprintf(`{"error":"result too large","chars":%d}`, chars)
-	}
-	if utf8.RuneCountInString(string(encoded)) > budget {
-		// Escaping expanded the preview (e.g. many quotes); shrink and retry once.
-		preview = truncateRunes(finalForm, keep/2) + "…"
-		out["preview"] = preview
-		if encoded2, err2 := json.Marshal(out); err2 == nil {
-			return string(encoded2)
+		encoded, err := marshalToolResult(out)
+		if err != nil {
+			// Unreachable for this fixed structure; keep the never-half-JSON promise.
+			return fmt.Sprintf(`{"error":"result too large","chars":%d}`, chars)
 		}
+		if utf8.RuneCountInString(encoded) <= budget {
+			return encoded
+		}
+		if keep == 0 {
+			// Even an empty preview does not fit: emit the smallest valid object.
+			return fmt.Sprintf(`{"error":"result too large","chars":%d}`, chars)
+		}
+		keep /= 2
 	}
-	return string(encoded)
 }
