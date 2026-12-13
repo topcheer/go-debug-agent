@@ -1,16 +1,22 @@
 package debugagent
 
 import (
+	"context"
 	"fmt"
 	"sync"
+	"time"
 )
+
+// healthCheckTimeout bounds each individual health check callback execution.
+// Overridable in tests.
+var healthCheckTimeout = 5 * time.Second
 
 // ─── Health check registry ──────────────────────────────────────────────────
 
 // HealthCheck represents a single health check component.
 type HealthCheck struct {
-	Name   string
-	Check  func() (status string, details map[string]any)
+	Name  string
+	Check func() (status string, details map[string]any)
 }
 
 var (
@@ -28,26 +34,35 @@ func RegisterHealthCheck(name string, check func() (string, map[string]any)) {
 
 // ─── Inspector registration ─────────────────────────────────────────────────
 
-func registerHealthInspector() {
-	RegisterTool("get_health_status", "Get aggregated health status from all registered health checks (each check: name, status UP/DOWN, details)", nil, func(args map[string]any) (any, error) {
-		healthMu.RLock()
-		defer healthMu.RUnlock()
+func snapshotHealthChecks() map[string]HealthCheck {
+	healthMu.RLock()
+	defer healthMu.RUnlock()
+	cp := make(map[string]HealthCheck, len(healthChecks))
+	for k, v := range healthChecks {
+		cp[k] = v
+	}
+	return cp
+}
 
-		if len(healthChecks) == 0 {
+func registerHealthInspector() {
+	RegisterToolWithContext("get_health_status", "Get aggregated health status from all registered health checks (each check: name, status UP/DOWN, details)", nil, func(ctx context.Context, args map[string]any) (any, error) {
+		snap := snapshotHealthChecks()
+
+		if len(snap) == 0 {
 			return map[string]any{
 				"message": "No health checks registered. Call debugagent.RegisterHealthCheck(name, check) to enable health inspection.",
 				"count":   0,
 			}, nil
 		}
 
-		checks := make([]map[string]any, 0, len(healthChecks))
+		checks := make([]map[string]any, 0, len(snap))
 		overallStatus := "UP"
 		upCount := 0
 		downCount := 0
 
-		for name, hc := range healthChecks {
+		for name, hc := range snap {
 			entry := map[string]any{"name": name}
-			status, details := executeHealthCheck(hc)
+			status, details := executeHealthCheck(ctx, hc)
 			entry["status"] = status
 			if details != nil {
 				entry["details"] = details
@@ -67,29 +82,26 @@ func registerHealthInspector() {
 
 		return map[string]any{
 			"overall_status": overallStatus,
-			"total_checks":   len(healthChecks),
+			"total_checks":   len(snap),
 			"up":             upCount,
 			"down":           downCount,
 			"checks":         checks,
 		}, nil
 	})
 
-	RegisterTool("get_health_detail", "Deep dive into a specific health check component with full details", map[string]ToolParam{
+	RegisterToolWithContext("get_health_detail", "Deep dive into a specific health check component with full details", map[string]ToolParam{
 		"component_name": {Type: "string", Description: "Name of the health check component to inspect", Required: true},
-	}, func(args map[string]any) (any, error) {
-		healthMu.RLock()
-		defer healthMu.RUnlock()
-
+	}, func(ctx context.Context, args map[string]any) (any, error) {
 		componentName, _ := args["component_name"].(string)
 		if componentName == "" {
 			return nil, fmtErrorf("component_name is required")
 		}
 
-		hc, ok := healthChecks[componentName]
+		snap := snapshotHealthChecks()
+		hc, ok := snap[componentName]
 		if !ok {
-			// List available components
-			available := make([]string, 0, len(healthChecks))
-			for name := range healthChecks {
+			available := make([]string, 0, len(snap))
+			for name := range snap {
 				available = append(available, name)
 			}
 			return map[string]any{
@@ -98,7 +110,7 @@ func registerHealthInspector() {
 			}, nil
 		}
 
-		status, details := executeHealthCheck(hc)
+		status, details := executeHealthCheck(ctx, hc)
 		result := map[string]any{
 			"name":    componentName,
 			"status":  status,
@@ -107,20 +119,18 @@ func registerHealthInspector() {
 		return result, nil
 	})
 
-	RegisterTool("run_health_check", "Execute a specific health check on demand and return the result", map[string]ToolParam{
+	RegisterToolWithContext("run_health_check", "Execute a specific health check on demand and return the result", map[string]ToolParam{
 		"component_name": {Type: "string", Description: "Name of the health check to run (default: all)", Required: false},
-	}, func(args map[string]any) (any, error) {
-		healthMu.RLock()
-		defer healthMu.RUnlock()
-
+	}, func(ctx context.Context, args map[string]any) (any, error) {
 		targetName, _ := args["component_name"].(string)
+		snap := snapshotHealthChecks()
 
 		if targetName != "" {
-			hc, ok := healthChecks[targetName]
+			hc, ok := snap[targetName]
 			if !ok {
 				return map[string]any{"error": "Unknown health check: " + targetName}, nil
 			}
-			status, details := executeHealthCheck(hc)
+			status, details := executeHealthCheck(ctx, hc)
 			return map[string]any{
 				"component": targetName,
 				"status":    status,
@@ -129,9 +139,9 @@ func registerHealthInspector() {
 		}
 
 		// Run all checks
-		results := make([]map[string]any, 0, len(healthChecks))
-		for name, hc := range healthChecks {
-			status, details := executeHealthCheck(hc)
+		results := make([]map[string]any, 0, len(snap))
+		for name, hc := range snap {
+			status, details := executeHealthCheck(ctx, hc)
 			results = append(results, map[string]any{
 				"component": name,
 				"status":    status,
@@ -145,27 +155,51 @@ func registerHealthInspector() {
 	})
 }
 
-// executeHealthCheck safely runs a health check with panic recovery.
-func executeHealthCheck(hc HealthCheck) (status string, details map[string]any) {
-	defer func() {
-		if r := recover(); r != nil {
-			status = "DOWN"
-			details = map[string]any{
-				"error":     "Health check panicked",
-				"panic":     fmtSprintf("%v", r),
-			}
-		}
-	}()
-
+// executeHealthCheck safely runs a health check with panic recovery and timeout.
+func executeHealthCheck(parentCtx context.Context, hc HealthCheck) (status string, details map[string]any) {
 	if hc.Check == nil {
 		return "UNKNOWN", map[string]any{"error": "No check function registered"}
 	}
-
-	status, details = hc.Check()
-	if status == "" {
-		status = "UNKNOWN"
+	if parentCtx == nil {
+		parentCtx = context.Background()
 	}
-	return status, details
+
+	timeout := healthCheckTimeout
+	ctx, cancel := context.WithTimeout(parentCtx, timeout)
+	defer cancel()
+
+	type hcResult struct {
+		status  string
+		details map[string]any
+	}
+	done := make(chan hcResult, 1)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				done <- hcResult{
+					status: "DOWN",
+					details: map[string]any{
+						"error": "Health check panicked",
+						"panic": fmtSprintf("%v", r),
+					},
+				}
+			}
+		}()
+		s, d := hc.Check()
+		if s == "" {
+			s = "UNKNOWN"
+		}
+		done <- hcResult{status: s, details: d}
+	}()
+
+	select {
+	case res := <-done:
+		return res.status, res.details
+	case <-ctx.Done():
+		return "DOWN", map[string]any{
+			"error": fmt.Sprintf("health check '%s' timed out after %s seconds", hc.Name, formatTimeoutSeconds(timeout)),
+		}
+	}
 }
 
 // fmtSprintf wraps fmt.Sprintf for use across inspectors.

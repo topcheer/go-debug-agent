@@ -12,14 +12,14 @@ import (
 
 // HeapSnapshot records the heap state at a point in time.
 type HeapSnapshot struct {
-	ID         string           `json:"id"`
-	Timestamp  time.Time        `json:"timestamp"`
-	HeapInUse  uint64           `json:"heap_inuse_bytes"`
-	HeapAlloc  uint64           `json:"heap_alloc_bytes"`
-	HeapObjects uint64          `json:"heap_objects"`
-	TotalAlloc uint64           `json:"total_alloc_bytes"`
-	TypeBytes  map[string]int64 `json:"type_bytes"`  // type/class -> bytes
-	TypeCounts map[string]int64 `json:"type_counts"` // type/class -> count
+	ID          string           `json:"id"`
+	Timestamp   time.Time        `json:"timestamp"`
+	HeapInUse   uint64           `json:"heap_inuse_bytes"`
+	HeapAlloc   uint64           `json:"heap_alloc_bytes"`
+	HeapObjects uint64           `json:"heap_objects"`
+	TotalAlloc  uint64           `json:"total_alloc_bytes"`
+	TypeBytes   map[string]int64 `json:"type_bytes"`  // type/class -> bytes
+	TypeCounts  map[string]int64 `json:"type_counts"` // type/class -> count
 }
 
 var (
@@ -29,7 +29,7 @@ var (
 )
 
 func registerLeakInspector() {
-	RegisterTool("take_heap_snapshot", "Record current heap state: object counts by type, total alloc bytes, heap in-use bytes. Returns snapshot ID.", nil, func(args map[string]any) (any, error) {
+	registerWithOptions("take_heap_snapshot", "Record current heap state: object counts by type, total alloc bytes, heap in-use bytes. Returns snapshot ID.", nil, func(args map[string]any) (any, error) {
 		snap := captureHeapSnapshot()
 
 		heapSnapshotMu.Lock()
@@ -49,7 +49,7 @@ func registerLeakInspector() {
 			"total_alloc":  snap.TotalAlloc,
 			"type_count":   len(snap.TypeBytes),
 		}, nil
-	})
+	}, nil, false, 120*time.Second)
 
 	RegisterTool("compare_heap_snapshots", "Compare two heap snapshots. Returns per-type: count_delta, bytes_delta, growth_percentage. Sorted by bytes_delta descending.", map[string]ToolParam{
 		"snapshot1_id": {Type: "string", Description: "First snapshot ID", Required: true},
@@ -79,7 +79,7 @@ func registerLeakInspector() {
 		}
 
 		type typeDelta struct {
-			Type        string  `json:"type"`
+			Type       string  `json:"type"`
 			BytesDelta int64   `json:"bytes_delta"`
 			CountDelta int64   `json:"count_delta"`
 			GrowthPct  float64 `json:"growth_percentage"`
@@ -108,7 +108,7 @@ func registerLeakInspector() {
 			}
 
 			deltas = append(deltas, typeDelta{
-				Type:        t,
+				Type:       t,
 				BytesDelta: b2 - b1,
 				CountDelta: c2 - c1,
 				GrowthPct:  pct,
@@ -120,13 +120,13 @@ func registerLeakInspector() {
 		})
 
 		return map[string]any{
-			"snapshot1":         id1,
-			"snapshot2":         id2,
-			"heap_inuse_delta":  int64(snap2.HeapInUse) - int64(snap1.HeapInUse),
-			"heap_alloc_delta":  int64(snap2.HeapAlloc) - int64(snap1.HeapAlloc),
+			"snapshot1":          id1,
+			"snapshot2":          id2,
+			"heap_inuse_delta":   int64(snap2.HeapInUse) - int64(snap1.HeapInUse),
+			"heap_alloc_delta":   int64(snap2.HeapAlloc) - int64(snap1.HeapAlloc),
 			"heap_objects_delta": int64(snap2.HeapObjects) - int64(snap1.HeapObjects),
-			"type_count":        len(deltas),
-			"deltas":            deltas,
+			"type_count":         len(deltas),
+			"deltas":             deltas,
 		}, nil
 	})
 
@@ -136,7 +136,7 @@ func registerLeakInspector() {
 
 		if len(heapSnapshots) < 2 {
 			return map[string]any{
-				"message": "Need at least 2 heap snapshots to detect leaks. Call take_heap_snapshot multiple times.",
+				"message":        "Need at least 2 heap snapshots to detect leaks. Call take_heap_snapshot multiple times.",
 				"snapshot_count": len(heapSnapshots),
 			}, nil
 		}
@@ -154,9 +154,9 @@ func registerLeakInspector() {
 func captureHeapSnapshot() HeapSnapshot {
 	heapSnapshotSeq++
 	snap := HeapSnapshot{
-		ID:        fmtSprintf("heap-%03d", heapSnapshotSeq),
-		Timestamp: time.Now(),
-		TypeBytes: map[string]int64{},
+		ID:         fmtSprintf("heap-%03d", heapSnapshotSeq),
+		Timestamp:  time.Now(),
+		TypeBytes:  map[string]int64{},
 		TypeCounts: map[string]int64{},
 	}
 
@@ -280,13 +280,13 @@ func detectLeakCandidates(snapshots []HeapSnapshot) []map[string]any {
 			}
 
 			entry := map[string]any{
-				"type":            t,
-				"bytes_first":     firstBytes,
-				"bytes_last":      lastBytes,
-				"bytes_growth":    lastBytes - firstBytes,
-				"growth_pct":      growthPct,
-				"monotonic":       monotonicGrowth,
-				"snapshots_span":  lastSnap - firstSnap,
+				"type":           t,
+				"bytes_first":    firstBytes,
+				"bytes_last":     lastBytes,
+				"bytes_growth":   lastBytes - firstBytes,
+				"growth_pct":     growthPct,
+				"monotonic":      monotonicGrowth,
+				"snapshots_span": lastSnap - firstSnap,
 			}
 
 			if monotonicGrowth {

@@ -26,6 +26,9 @@ var (
 func NewDebugEngine(config *AgentConfig) *DebugEngine {
 	initInspectors()
 	SetAllowMutating(config.AllowMutatingTools)
+	if config.ToolTimeoutSeconds > 0 {
+		SetToolTimeout(time.Duration(config.ToolTimeoutSeconds) * time.Second)
+	}
 	startMetricSampler(config.MetricsIntervalSeconds)
 	warnIfUnauthenticated(config)
 	engine := &DebugEngine{
@@ -214,29 +217,13 @@ func (e *DebugEngine) runToolLoop(session *ChatSession, cb ChatCallback) {
 		// Reset empty-retry guard — new tool calls mean a new round sequence
 		emptyRetried = false
 
-		// Execute tool calls
+		// Execute tool calls: contiguous read-only calls run concurrently
+		// (max 4), while mutating calls stay serial. Results are always
+		// emitted and appended in original call order.
 		assistantMsg := chatMessage{Role: "assistant", Content: contentBuilder, ToolCalls: toolCallHolder}
 		session.AddMessage(assistantMsg)
 
-		for _, tc := range toolCallHolder {
-			toolName := tc.Function.Name
-			args := map[string]any{}
-			if tc.Function.Arguments != "" {
-				json.Unmarshal([]byte(tc.Function.Arguments), &args)
-			}
-
-			cb.OnToolStart(toolName, tc.Function.Arguments)
-
-			result := ExecuteTool(toolName, args)
-			resultStr, _ := json.Marshal(result)
-			resultStrTrunc := redactJSONPayload(string(resultStr))
-			if len(resultStrTrunc) > 12000 {
-				resultStrTrunc = resultStrTrunc[:12000]
-			}
-
-			cb.OnToolResult(toolName, resultStrTrunc)
-			session.AddMessage(chatMessage{Role: "tool", ToolCallID: tc.ID, Content: resultStrTrunc})
-		}
+		e.executeToolCalls(session, toolCallHolder, cb)
 	}
 
 	// Max rounds — force final summary
@@ -269,6 +256,94 @@ func (e *DebugEngine) runToolLoop(session *ChatSession, cb ChatCallback) {
 	e.llm.ChatStream(finalMessages, []map[string]any{}, "none", handler)
 	wg.Wait()
 	cb.OnComplete()
+}
+
+const maxConcurrentReadOnlyTools = 4
+
+type parsedToolCall struct {
+	tc       toolCall
+	args     map[string]any
+	mutating bool
+}
+
+func formatEngineToolResult(result any) string {
+	resultStr, _ := json.Marshal(result)
+	resultStrTrunc := redactJSONPayload(string(resultStr))
+	if len(resultStrTrunc) > 12000 {
+		resultStrTrunc = resultStrTrunc[:12000]
+	}
+	return resultStrTrunc
+}
+
+// executeToolCalls runs contiguous read-only tool calls concurrently (up to
+// maxConcurrentReadOnlyTools) and mutating calls serially, always emitting
+// callbacks and appending tool results to the session in exact call order.
+func (e *DebugEngine) executeToolCalls(session *ChatSession, calls []toolCall, cb ChatCallback) {
+	parsed := make([]parsedToolCall, len(calls))
+	for i, tc := range calls {
+		args := map[string]any{}
+		if tc.Function.Arguments != "" {
+			_ = json.Unmarshal([]byte(tc.Function.Arguments), &args)
+		}
+		parsed[i] = parsedToolCall{
+			tc:       tc,
+			args:     args,
+			mutating: isToolCallMutating(tc.Function.Name, args),
+		}
+	}
+
+	for i := 0; i < len(parsed); {
+		if parsed[i].mutating {
+			p := parsed[i]
+			cb.OnToolStart(p.tc.Function.Name, p.tc.Function.Arguments)
+			resStr := formatEngineToolResult(ExecuteTool(p.tc.Function.Name, p.args))
+			cb.OnToolResult(p.tc.Function.Name, resStr)
+			session.AddMessage(chatMessage{Role: "tool", ToolCallID: p.tc.ID, Content: resStr})
+			i++
+			continue
+		}
+
+		// Collect contiguous run of read-only calls.
+		end := i + 1
+		for end < len(parsed) && !parsed[end].mutating {
+			end++
+		}
+		run := parsed[i:end]
+
+		if len(run) == 1 {
+			p := run[0]
+			cb.OnToolStart(p.tc.Function.Name, p.tc.Function.Arguments)
+			resStr := formatEngineToolResult(ExecuteTool(p.tc.Function.Name, p.args))
+			cb.OnToolResult(p.tc.Function.Name, resStr)
+			session.AddMessage(chatMessage{Role: "tool", ToolCallID: p.tc.ID, Content: resStr})
+			i = end
+			continue
+		}
+
+		for _, p := range run {
+			cb.OnToolStart(p.tc.Function.Name, p.tc.Function.Arguments)
+		}
+
+		outputs := make([]string, len(run))
+		sem := make(chan struct{}, maxConcurrentReadOnlyTools)
+		var wg sync.WaitGroup
+		for idx, p := range run {
+			wg.Add(1)
+			go func(slot int, call parsedToolCall) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				outputs[slot] = formatEngineToolResult(ExecuteTool(call.tc.Function.Name, call.args))
+			}(idx, p)
+		}
+		wg.Wait()
+
+		for idx, p := range run {
+			cb.OnToolResult(p.tc.Function.Name, outputs[idx])
+			session.AddMessage(chatMessage{Role: "tool", ToolCallID: p.tc.ID, Content: outputs[idx]})
+		}
+		i = end
+	}
 }
 
 // engineStreamHandler implements StreamHandler for the engine.

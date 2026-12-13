@@ -2,6 +2,7 @@ package debugagent
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -20,6 +21,15 @@ const (
 	endpointAllowedHostsEnv      = "DEBUG_AGENT_ENDPOINT_ALLOWED_HOSTS"
 	maxEndpointResponseBodyBytes = 1 << 20 // 1 MiB cap on response body reads
 	maxEndpointRedirects         = 10
+	maxBatchTestEndpoints        = 20
+	endpointConnectTimeout       = 5 * time.Second
+	endpointReadTimeout          = 10 * time.Second
+)
+
+// Overridable in tests.
+var (
+	endpointRequestTimeout = 10 * time.Second
+	batchTestTotalBudget   = 25 * time.Second
 )
 
 var (
@@ -93,8 +103,17 @@ func resolveEndpointTarget(baseURL, rawPath string) (string, error) {
 }
 
 func newEndpointTestClient() *http.Client {
+	tr := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout: endpointConnectTimeout,
+		}).DialContext,
+		TLSHandshakeTimeout:   endpointConnectTimeout,
+		ResponseHeaderTimeout: endpointReadTimeout,
+		DisableKeepAlives:     true,
+	}
 	return &http.Client{
-		Timeout: 10 * time.Second,
+		Timeout:   endpointRequestTimeout,
+		Transport: tr,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= maxEndpointRedirects {
 				return fmtErrorf("stopped after %d redirects", maxEndpointRedirects)
@@ -132,12 +151,12 @@ func getTestedEndpoints() []string {
 }
 
 func registerEndpointTestInspector() {
-	RegisterTool("test_endpoint", "Make an HTTP request to own app and return full response (status, headers, body, duration). Useful for self-testing endpoints.", map[string]ToolParam{
+	RegisterToolWithContext("test_endpoint", "Make an HTTP request to own app and return full response (status, headers, body, duration). Useful for self-testing endpoints.", map[string]ToolParam{
 		"method":  {Type: "string", Description: "HTTP method (GET, POST, PUT, DELETE). Default GET.", Required: false},
 		"path":    {Type: "string", Description: "Request path (e.g. /api/orders)", Required: true},
 		"headers": {Type: "object", Description: "Optional HTTP headers as key-value pairs", Required: false},
 		"body":    {Type: "string", Description: "Optional request body (for POST/PUT)", Required: false},
-	}, func(args map[string]any) (any, error) {
+	}, func(ctx context.Context, args map[string]any) (any, error) {
 		defer func() {
 			if r := recover(); r != nil {
 			}
@@ -181,9 +200,9 @@ func registerEndpointTestInspector() {
 
 		var req *http.Request
 		if bodyReader != nil {
-			req, err = http.NewRequest(method, targetURL, bodyReader)
+			req, err = http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
 		} else {
-			req, err = http.NewRequest(method, targetURL, nil)
+			req, err = http.NewRequestWithContext(ctx, method, targetURL, nil)
 		}
 		if err != nil {
 			return map[string]any{
@@ -260,9 +279,9 @@ func registerEndpointTestInspector() {
 		}, nil
 	})
 
-	RegisterTool("batch_test_endpoints", "Test multiple endpoints in one call. Returns results for each endpoint and compares against expected status codes if provided.", map[string]ToolParam{
-		"tests": {Type: "array", Description: "Array of test objects: {method, path, headers (optional), body (optional), expected_status (optional)}", Required: true},
-	}, func(args map[string]any) (any, error) {
+	RegisterToolWithContext("batch_test_endpoints", "Test multiple endpoints in one call (max 20 endpoints, 25s total budget). Returns results for each endpoint and compares against expected status codes if provided.", map[string]ToolParam{
+		"tests": {Type: "array", Description: "Array of test objects (max 20): {method, path, headers (optional), body (optional), expected_status (optional)}", Required: true},
+	}, func(ctx context.Context, args map[string]any) (any, error) {
 		defer func() {
 			if r := recover(); r != nil {
 			}
@@ -273,18 +292,38 @@ func registerEndpointTestInspector() {
 			return nil, fmtErrorf("tests array is required and must not be empty")
 		}
 
+		truncated := false
+		if len(testsRaw) > maxBatchTestEndpoints {
+			testsRaw = testsRaw[:maxBatchTestEndpoints]
+			truncated = true
+		}
+
 		baseURL := "http://localhost:8080"
 		port := getenv("PORT")
 		if port != "" {
 			baseURL = "http://localhost:" + port
 		}
 
+		batchCtx, batchCancel := context.WithTimeout(ctx, batchTestTotalBudget)
+		defer batchCancel()
+
 		client := newEndpointTestClient()
 		results := make([]map[string]any, 0, len(testsRaw))
 		passCount := 0
 		failCount := 0
+		budgetExceeded := false
 
 		for i, testRaw := range testsRaw {
+			if batchCtx.Err() != nil {
+				budgetExceeded = true
+				results = append(results, map[string]any{
+					"index":  i,
+					"error":  "batch time budget exceeded",
+					"passed": false,
+				})
+				failCount++
+				continue
+			}
 			test, ok := testRaw.(map[string]any)
 			if !ok {
 				results = append(results, map[string]any{
@@ -343,9 +382,9 @@ func registerEndpointTestInspector() {
 
 			var req *http.Request
 			if bodyReader != nil {
-				req, err = http.NewRequest(method, targetURL, bodyReader)
+				req, err = http.NewRequestWithContext(batchCtx, method, targetURL, bodyReader)
 			} else {
-				req, err = http.NewRequest(method, targetURL, nil)
+				req, err = http.NewRequestWithContext(batchCtx, method, targetURL, nil)
 			}
 			if err != nil {
 				results = append(results, map[string]any{
@@ -435,12 +474,20 @@ func registerEndpointTestInspector() {
 			results = append(results, entry)
 		}
 
-		return map[string]any{
+		out := map[string]any{
 			"total":   len(results),
 			"passed":  passCount,
 			"failed":  failCount,
 			"results": results,
-		}, nil
+		}
+		if truncated {
+			out["truncated"] = true
+			out["max_tests"] = maxBatchTestEndpoints
+		}
+		if budgetExceeded {
+			out["budget_exceeded"] = true
+		}
+		return out, nil
 	})
 
 	RegisterTool("get_endpoint_coverage", "Compare registered routes vs tested endpoints. Shows which routes have been tested and which have not.", nil, func(args map[string]any) (any, error) {

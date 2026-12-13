@@ -412,6 +412,7 @@ agent.RegisterTool("check_redis", "Check Redis connection", nil, func(args map[s
 | `DEBUG_AGENT_TRUSTED_PROXIES` | *(empty)* | Comma-separated extra proxy IPs or CIDR prefixes whose `X-Forwarded-For` header is trusted (in addition to loopback and private networks). Required when deployed behind a public reverse proxy, otherwise all clients share one rate-limit bucket |
 | `DEBUG_AGENT_ALLOW_MUTATING_TOOLS` | `false` | Opt in to tools with side effects: `trigger_gc`, `set_log_level`, `register_logger`, `clear_cache`, and non-GET/HEAD/OPTIONS requests through `test_endpoint` / `batch_test_endpoints` |
 | `DEBUG_AGENT_ENDPOINT_ALLOWED_HOSTS` | *(empty)* | Comma-separated extra hosts `test_endpoint` / `batch_test_endpoints` may target (exact host match, case-insensitive). Loopback is always allowed |
+| `DEBUG_AGENT_TOOL_TIMEOUT_SECONDS` | `30` | Default per-tool execution timeout backstop in seconds (timed-out calls return `{"error": "tool '<name>' timed out after <N> seconds"}`; heavy tools such as `take_heap_snapshot` declare a 120 s limit) |
 | `DEBUG_AGENT_METRICS_INTERVAL_SECONDS` | `10` | Seconds between flight-recorder samples (720 kept = 2 h at the default); `0` disables metric history |
 
 ### Troubleshooting is read-only by default
@@ -484,6 +485,28 @@ are ignored). When deploying behind a public reverse proxy (CDN, cloud load
 balancer, etc.), you must add the proxy's IP or CIDR range to
 `DEBUG_AGENT_TRUSTED_PROXIES`, otherwise every client is counted as the proxy's
 address and shares a single rate-limit quota.
+
+### Tool timeouts and concurrency
+
+Every tool execution runs under a registry-wide timeout backstop
+(`DEBUG_AGENT_TOOL_TIMEOUT_SECONDS`, default `30` s; `take_heap_snapshot`
+declares a `120` s limit). When a tool exceeds its limit it returns
+`{"error": "tool '<name>' timed out after <N> seconds"}` without holding up the
+conversation turn.
+
+- **Per-tool I/O and callback limits**: `get_dns_info` 5 s; `test_endpoint` 5 s
+  connect / 10 s read; `batch_test_endpoints` max 20 tests and 25 s total budget;
+  `get_redis_info` 5 s; `get_redis_latency` 2 s per PING and 10 s total budget;
+  `get_health_status` / `get_health_detail` / `run_health_check` and migration
+  status callbacks 5 s each; `get_tcp_connection_states` netstat 2 s;
+  `trigger_gc` 10 s cooldown.
+- **Clamped parameters**: `get_cpu_profile` `duration_seconds` is clamped to
+  `1–10` (default `3`); `start_cpu_profile` `duration_seconds` is clamped to
+  `1–120` (default `30`); `get_redis_latency` `samples` is clamped to `1–50`
+  (default `10`); `batch_test_endpoints` caps batches at `20` items.
+- **Concurrency**: when the model requests multiple tool calls in one turn,
+  contiguous read-only calls run concurrently (max `4` in flight) and results
+  are returned in exact call order; mutating calls run serially.
 
 ## Run the Demo
 

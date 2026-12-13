@@ -1,9 +1,45 @@
 package debugagent
 
 import (
+	"context"
 	"sort"
 	"sync"
+	"time"
 )
+
+// hostCallbackTimeout bounds host-registered callbacks such as migration status.
+// Overridable in tests.
+var hostCallbackTimeout = 5 * time.Second
+
+func callMigrationStatus(parentCtx context.Context, fn func() MigrationStatus) (MigrationStatus, error) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	timeout := hostCallbackTimeout
+	ctx, cancel := context.WithTimeout(parentCtx, timeout)
+	defer cancel()
+
+	type migRes struct {
+		status MigrationStatus
+		err    error
+	}
+	done := make(chan migRes, 1)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				done <- migRes{err: fmtErrorf("migration status callback panicked: %v", r)}
+			}
+		}()
+		done <- migRes{status: fn()}
+	}()
+
+	select {
+	case res := <-done:
+		return res.status, res.err
+	case <-ctx.Done():
+		return MigrationStatus{}, fmtErrorf("migration status callback timed out after %s seconds", formatTimeoutSeconds(timeout))
+	}
+}
 
 // ─── Migration types ─────────────────────────────────────────────────────────
 
@@ -16,10 +52,10 @@ type MigrationRecord struct {
 
 // MigrationStatus represents the overall migration state of the application.
 type MigrationStatus struct {
-	Current  string            `json:"current"`
-	Applied  []string          `json:"applied"`
-	Pending  []string          `json:"pending"`
-	History  []MigrationRecord `json:"history"`
+	Current string            `json:"current"`
+	Applied []string          `json:"applied"`
+	Pending []string          `json:"pending"`
+	History []MigrationRecord `json:"history"`
 }
 
 var (
@@ -36,7 +72,7 @@ func RegisterMigrationStatus(fn func() MigrationStatus) {
 }
 
 func registerMigrationInspector() {
-	RegisterTool("get_migration_status", "Get current database schema migration status: current version, applied migration count, last applied migration.", nil, func(args map[string]any) (any, error) {
+	RegisterToolWithContext("get_migration_status", "Get current database schema migration status: current version, applied migration count, last applied migration.", nil, func(ctx context.Context, args map[string]any) (any, error) {
 		defer func() {
 			if r := recover(); r != nil {
 			}
@@ -48,17 +84,20 @@ func registerMigrationInspector() {
 
 		if fn == nil {
 			return map[string]any{
-				"message": "No migration status function registered. Call debugagent.RegisterMigrationStatus(fn) to enable migration inspection.",
+				"message":    "No migration status function registered. Call debugagent.RegisterMigrationStatus(fn) to enable migration inspection.",
 				"configured": false,
 			}, nil
 		}
 
-		status := fn()
+		status, err := callMigrationStatus(ctx, fn)
+		if err != nil {
+			return nil, err
+		}
 		result := map[string]any{
-			"configured":         true,
-			"current_version":    status.Current,
-			"applied_count":      len(status.Applied),
-			"pending_count":      len(status.Pending),
+			"configured":      true,
+			"current_version": status.Current,
+			"applied_count":   len(status.Applied),
+			"pending_count":   len(status.Pending),
 		}
 
 		if len(status.Applied) > 0 {
@@ -75,7 +114,7 @@ func registerMigrationInspector() {
 		return result, nil
 	})
 
-	RegisterTool("get_pending_migrations", "Get migrations not yet applied (version, description, file path).", nil, func(args map[string]any) (any, error) {
+	RegisterToolWithContext("get_pending_migrations", "Get migrations not yet applied (version, description, file path).", nil, func(ctx context.Context, args map[string]any) (any, error) {
 		defer func() {
 			if r := recover(); r != nil {
 			}
@@ -87,13 +126,16 @@ func registerMigrationInspector() {
 
 		if fn == nil {
 			return map[string]any{
-				"message": "No migration status function registered.",
+				"message":    "No migration status function registered.",
 				"configured": false,
-				"pending":  []string{},
+				"pending":    []string{},
 			}, nil
 		}
 
-		status := fn()
+		status, err := callMigrationStatus(ctx, fn)
+		if err != nil {
+			return nil, err
+		}
 		pending := make([]map[string]any, 0, len(status.Pending))
 		for _, p := range status.Pending {
 			entry := map[string]any{
@@ -122,7 +164,7 @@ func registerMigrationInspector() {
 		}, nil
 	})
 
-	RegisterTool("get_migration_history", "Get applied migration history (version, applied_at, duration).", nil, func(args map[string]any) (any, error) {
+	RegisterToolWithContext("get_migration_history", "Get applied migration history (version, applied_at, duration).", nil, func(ctx context.Context, args map[string]any) (any, error) {
 		defer func() {
 			if r := recover(); r != nil {
 			}
@@ -140,7 +182,10 @@ func registerMigrationInspector() {
 			}, nil
 		}
 
-		status := fn()
+		status, err := callMigrationStatus(ctx, fn)
+		if err != nil {
+			return nil, err
+		}
 
 		// Convert history to []map[string]any for consistent JSON
 		history := make([]map[string]any, 0, len(status.History))

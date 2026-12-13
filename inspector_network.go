@@ -1,11 +1,10 @@
 package debugagent
 
 import (
+	"context"
 	"net"
 	"os"
 	"runtime"
-	"strings"
-	"time"
 )
 
 func registerNetworkInspector() {
@@ -18,54 +17,14 @@ func registerNetworkInspector() {
 		}, nil
 	})
 
-	RegisterTool("get_dns_info", "DNS resolver configuration (nameservers, search domains, ndots) and a timed lookup of a hostname; performs a DNS lookup only, no connection", map[string]ToolParam{
+	RegisterToolWithContext("get_dns_info", "DNS resolver configuration (nameservers, search domains, ndots) and a timed lookup of a hostname; performs a DNS lookup only, no connection", map[string]ToolParam{
 		"hostname": {Type: "string", Description: "Hostname to resolve (default: localhost)", Required: false},
-	}, func(args map[string]any) (any, error) {
+	}, func(ctx context.Context, args map[string]any) (any, error) {
 		hostname := "localhost"
 		if h, ok := args["hostname"].(string); ok && h != "" {
 			hostname = h
 		}
-		return dnsInfo(hostname), nil
-	})
-
-	RegisterTool("get_network_stats", "Get network-related info: local addresses, hostname, active goroutines, connection overview", nil, func(args map[string]any) (any, error) {
-		return map[string]any{
-			"goroutines":      runtime.NumGoroutine(),
-			"hostname":        getHostname(),
-			"local_addresses": getLocalAddresses(),
-			"interfaces":      getInterfaceInfo(),
-		}, nil
-	})
-
-	RegisterTool("get_dns_info", "Get DNS resolver info and test DNS resolution for a hostname", map[string]ToolParam{
-		"hostname": {Type: "string", Description: "Hostname to resolve (default: localhost)", Required: false},
-	}, func(args map[string]any) (any, error) {
-		hostname := "localhost"
-		if h, ok := args["hostname"].(string); ok && h != "" {
-			hostname = h
-		}
-
-		start := time.Now()
-		ips, err := net.LookupIP(hostname)
-		resolutionTime := time.Since(start)
-
-		result := map[string]any{
-			"hostname":        hostname,
-			"resolution_time": resolutionTime.String(),
-			"nameserver":      getNameserver(),
-		}
-
-		if err != nil {
-			result["error"] = err.Error()
-		} else {
-			ipStrs := make([]string, 0, len(ips))
-			for _, ip := range ips {
-				ipStrs = append(ipStrs, ip.String())
-			}
-			result["resolved_ips"] = ipStrs
-		}
-
-		return result, nil
+		return dnsInfoWithContext(ctx, hostname), nil
 	})
 }
 
@@ -110,18 +69,4 @@ func getInterfaceInfo() []map[string]any {
 		result = append(result, entry)
 	}
 	return result
-}
-
-func getNameserver() string {
-	data, err := os.ReadFile("/etc/resolv.conf")
-	if err != nil {
-		return "unknown"
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "nameserver ") {
-			return strings.TrimSpace(line[len("nameserver "):])
-		}
-	}
-	return "default"
 }

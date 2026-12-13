@@ -22,12 +22,12 @@ var (
 )
 
 type cpuFuncEntry struct {
-	Name        string `json:"name"`
-	File        string `json:"file"`
-	Line        int64  `json:"line"`
+	Name         string `json:"name"`
+	File         string `json:"file"`
+	Line         int64  `json:"line"`
 	CumulativeNs int64  `json:"cumulative_ns"`
-	SelfNs      int64  `json:"self_ns"`
-	Count       int64  `json:"count"`
+	SelfNs       int64  `json:"self_ns"`
+	Count        int64  `json:"count"`
 }
 
 func registerCPUProfileInspector() {
@@ -46,8 +46,11 @@ func registerCPUProfileInspector() {
 		}
 
 		duration := 30
-		if v, ok := args["duration_seconds"].(float64); ok && int(v) > 0 {
+		if v, ok := args["duration_seconds"].(float64); ok {
 			duration = int(v)
+			if duration < 1 {
+				duration = 1
+			}
 			if duration > 120 {
 				duration = 120
 			}
@@ -73,8 +76,8 @@ func registerCPUProfileInspector() {
 		})
 
 		return map[string]any{
-			"message": fmtSprintf("profiling started, will run for %d seconds", duration),
-			"active":  true,
+			"message":    fmtSprintf("profiling started, will run for %d seconds", duration),
+			"active":     true,
 			"started_at": time.Now().Format(time.RFC3339),
 		}, nil
 	})
@@ -85,7 +88,7 @@ func registerCPUProfileInspector() {
 
 		if !cpuProfilingActive {
 			return map[string]any{
-				"error":         "No CPU profiling is active.",
+				"error":          "No CPU profiling is active.",
 				"last_available": len(lastTopFunctions) > 0,
 			}, nil
 		}
@@ -151,8 +154,8 @@ func registerCPUProfileInspector() {
 		}
 
 		return map[string]any{
-			"count":    len(funcs),
-			"sort_by":  sortBy,
+			"count":     len(funcs),
+			"sort_by":   sortBy,
 			"functions": funcs,
 		}, nil
 	})

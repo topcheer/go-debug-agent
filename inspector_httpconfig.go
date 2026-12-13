@@ -217,6 +217,13 @@ func parseResolvConf(path string) *resolvConfig {
 
 // dnsInfo performs one DNS lookup (no connection) and reports the resolver configuration.
 func dnsInfo(hostname string) map[string]any {
+	return dnsInfoWithContext(context.Background(), hostname)
+}
+
+func dnsInfoWithContext(parentCtx context.Context, hostname string) map[string]any {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
 	warnings := []string{}
 	notes := []string{}
 	result := map[string]any{
@@ -248,7 +255,7 @@ func dnsInfo(hostname string) map[string]any {
 		notes = append(notes, "resolv.conf does not exist on Windows; the system resolver configuration is not reported")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), dnsLookupTimeout)
+	ctx, cancel := context.WithTimeout(parentCtx, dnsLookupTimeout)
 	defer cancel()
 	start := time.Now()
 	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", hostname)

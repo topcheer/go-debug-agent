@@ -62,14 +62,14 @@ func registerResourceLimitsInspector() {
 	RegisterTool("get_resource_limits", "CPU/memory/pids limits of this process's cgroup (container quota), CPU throttling, OOM kills, pressure stall info and the open-files rlimit, with headroom warnings", nil, func(args map[string]any) (any, error) {
 		return collectResourceLimits(), nil
 	})
-	RegisterTool("get_tcp_connection_states", "TCP sockets of the host by state (ESTABLISHED, CLOSE_WAIT, TIME_WAIT, ...) and the busiest remote endpoints; CLOSE_WAIT growth signals a connection leak", map[string]ToolParam{
+	RegisterToolWithContext("get_tcp_connection_states", "TCP sockets of the host by state (ESTABLISHED, CLOSE_WAIT, TIME_WAIT, ...) and the busiest remote endpoints; CLOSE_WAIT growth signals a connection leak", map[string]ToolParam{
 		"limit": {Type: "integer", Description: "Max remote endpoints to return (default 10)", Required: false},
-	}, func(args map[string]any) (any, error) {
+	}, func(ctx context.Context, args map[string]any) (any, error) {
 		limit := 10
 		if v, ok := args["limit"].(float64); ok && v > 0 {
 			limit = int(v)
 		}
-		return collectTCPStates(limit), nil
+		return collectTCPStatesCtx(ctx, limit), nil
 	})
 }
 
@@ -396,7 +396,11 @@ var tcpStateNames = map[string]string{
 }
 
 func collectTCPStates(limit int) map[string]any {
-	conns, source, reason := readTCPConnections()
+	return collectTCPStatesCtx(context.Background(), limit)
+}
+
+func collectTCPStatesCtx(ctx context.Context, limit int) map[string]any {
+	conns, source, reason := readTCPConnectionsCtx(ctx)
 	result := map[string]any{
 		"platform":             runtime.GOOS,
 		"available":            reason == "",
@@ -462,6 +466,13 @@ func summarizeTCP(conns []tcpConn, limit int) map[string]any {
 // readTCPConnections lists the host's TCP sockets: procfs on Linux, netstat on
 // macOS and Windows. reason is non-empty when no source could be read.
 func readTCPConnections() (conns []tcpConn, source, reason string) {
+	return readTCPConnectionsCtx(context.Background())
+}
+
+func readTCPConnectionsCtx(parentCtx context.Context) (conns []tcpConn, source, reason string) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
 	if runtime.GOOS == "linux" {
 		for _, p := range procNetTCPPaths {
 			if parsed, err := parseProcNetTCP(p); err == nil {
@@ -476,7 +487,7 @@ func readTCPConnections() (conns []tcpConn, source, reason string) {
 	if netstatCommand == nil {
 		return nil, "", "TCP connection states are only available on Linux, macOS and Windows"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), netstatTimeout)
+	ctx, cancel := context.WithTimeout(parentCtx, netstatTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, netstatCommand[0], netstatCommand[1:]...).Output()
 	if err != nil {

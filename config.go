@@ -58,6 +58,11 @@ type AgentConfig struct {
 	// troubleshooting is read-only unless the operator opts in.
 	AllowMutatingTools bool
 
+	// ToolTimeoutSeconds is the default per-tool execution timeout backstop
+	// (DEBUG_AGENT_TOOL_TIMEOUT_SECONDS, default 30). Individual tools may
+	// declare a higher limit (e.g. take_heap_snapshot at 120s).
+	ToolTimeoutSeconds int
+
 	// MetricsIntervalSeconds is the cadence of the flight recorder that feeds
 	// get_metric_history / get_metric_trends (default 10; 720 samples are
 	// kept, 2 hours at the default). 0 disables sampling; the tools then say so.
@@ -97,6 +102,7 @@ func DefaultConfig() *AgentConfig {
 		RateLimitPerMinute:     envInt("DEBUG_AGENT_RATE_LIMIT", 60),
 		TrustedProxies:         getenv(trustedProxiesEnv),
 		AllowMutatingTools:     envBool("DEBUG_AGENT_ALLOW_MUTATING_TOOLS", false),
+		ToolTimeoutSeconds:     envPositiveInt(toolTimeoutEnv, defaultToolTimeoutSeconds),
 		MetricsIntervalSeconds: envInt(metricsIntervalEnv, defaultMetricsInterval),
 		LLM: LLMConfig{
 			BaseURL:             envOrDefault("LLM_BASE_URL", "https://open.bigmodel.cn/api/coding/paas/v4"),
@@ -129,6 +135,14 @@ func envInt(key string, defaultVal int) int {
 	}
 	n, err := strconv.Atoi(val)
 	if err != nil || n < 0 {
+		return defaultVal
+	}
+	return n
+}
+
+func envPositiveInt(key string, defaultVal int) int {
+	n := envInt(key, defaultVal)
+	if n <= 0 {
 		return defaultVal
 	}
 	return n

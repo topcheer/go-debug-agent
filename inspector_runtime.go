@@ -1,11 +1,24 @@
 package debugagent
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"runtime"
 	"runtime/debug"
+	"sync"
 	"time"
+)
+
+var (
+	gcCooldownMu sync.Mutex
+	lastGCTime   time.Time
+	gcCooldown   = 10 * time.Second
+)
+
+const (
+	cpuProfileMinSeconds = 1
+	cpuProfileMaxSeconds = 10
 )
 
 func registerRuntimeInspector() {
@@ -26,7 +39,18 @@ func registerRuntimeInspector() {
 		}, nil
 	})
 
-	RegisterMutatingTool("trigger_gc", "Trigger garbage collection and show before/after comparison", nil, func(args map[string]any) (any, error) {
+	RegisterMutatingTool("trigger_gc", "Trigger garbage collection and show before/after comparison (10s cooldown)", nil, func(args map[string]any) (any, error) {
+		now := time.Now()
+		gcCooldownMu.Lock()
+		if gcCooldown > 0 && !lastGCTime.IsZero() {
+			if remaining := gcCooldown - now.Sub(lastGCTime); remaining > 0 {
+				gcCooldownMu.Unlock()
+				return nil, fmt.Errorf("trigger_gc is on cooldown; retry in %s", remaining.Round(time.Millisecond))
+			}
+		}
+		lastGCTime = now
+		gcCooldownMu.Unlock()
+
 		var before runtime.MemStats
 		runtime.ReadMemStats(&before)
 		runtime.GC()
@@ -78,18 +102,31 @@ func registerRuntimeInspector() {
 		}, nil
 	})
 
-	RegisterTool("get_cpu_profile", "Sample goroutine profile for a short duration", map[string]ToolParam{
-		"duration_seconds": {Type: "integer", Description: "Sampling duration in seconds (max 10)", Required: false},
-	}, func(args map[string]any) (any, error) {
+	RegisterToolWithContext("get_cpu_profile", "Sample goroutine profile for a short duration (clamped to 1-10s)", map[string]ToolParam{
+		"duration_seconds": {Type: "integer", Description: "Sampling duration in seconds (default 3, clamped to 1-10)", Required: false},
+	}, func(ctx context.Context, args map[string]any) (any, error) {
 		secs := 3
-		if v, ok := args["duration_seconds"].(float64); ok && int(v) <= 10 {
+		if v, ok := args["duration_seconds"].(float64); ok {
 			secs = int(v)
+			if secs < cpuProfileMinSeconds {
+				secs = cpuProfileMinSeconds
+			}
+			if secs > cpuProfileMaxSeconds {
+				secs = cpuProfileMaxSeconds
+			}
 		}
-		time.Sleep(time.Duration(secs) * time.Second)
+		timer := time.NewTimer(time.Duration(secs) * time.Second)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 		return map[string]any{
-			"message":         fmt.Sprintf("Profile sampled for %d seconds", secs),
-			"goroutine_count": runtime.NumGoroutine(),
-			"note":            "Use pprof for detailed CPU profiles. This tool gives a quick snapshot.",
+			"message":          fmt.Sprintf("Profile sampled for %d seconds", secs),
+			"duration_seconds": secs,
+			"goroutine_count":  runtime.NumGoroutine(),
+			"note":             "Use pprof for detailed CPU profiles. This tool gives a quick snapshot.",
 		}, nil
 	})
 }

@@ -116,12 +116,12 @@ func redisPoolStatsViaReflect(client any) (map[string]any, error) {
 	}
 
 	return map[string]any{
-		"hits":         getField("Hits"),
-		"misses":       getField("Misses"),
-		"timeouts":     getField("Timeouts"),
-		"total_conns":  getField("TotalConns"),
-		"idle_conns":   getField("IdleConns"),
-		"stale_conns":  getField("StaleConns"),
+		"hits":        getField("Hits"),
+		"misses":      getField("Misses"),
+		"timeouts":    getField("Timeouts"),
+		"total_conns": getField("TotalConns"),
+		"idle_conns":  getField("IdleConns"),
+		"stale_conns": getField("StaleConns"),
 	}, nil
 }
 
@@ -153,6 +153,17 @@ func parseRedisInfo(raw string) map[string]any {
 	}
 	return result
 }
+
+var (
+	redisInfoTimeout        = 5 * time.Second
+	redisPingTimeout        = 2 * time.Second
+	redisLatencyTotalBudget = 10 * time.Second
+)
+
+const (
+	redisMinSamples = 1
+	redisMaxSamples = 50
+)
 
 // ─── Inspector registration ─────────────────────────────────────────────────
 
@@ -188,13 +199,17 @@ func registerRedisInspector() {
 		}, nil
 	})
 
-	RegisterTool("get_redis_info", "Run INFO command on all registered Redis clients and parse key fields (connected_clients, used_memory, db_size, uptime)", map[string]ToolParam{
+	RegisterToolWithContext("get_redis_info", "Run INFO command on all registered Redis clients and parse key fields (connected_clients, used_memory, db_size, uptime)", map[string]ToolParam{
 		"name": {Type: "string", Description: "Specific client name (default: all registered clients)", Required: false},
-	}, func(args map[string]any) (any, error) {
+	}, func(parentCtx context.Context, args map[string]any) (any, error) {
 		redisRegistryMu.RLock()
-		defer redisRegistryMu.RUnlock()
+		snapshot := make(map[string]any, len(registeredRedisClients))
+		for k, v := range registeredRedisClients {
+			snapshot[k] = v
+		}
+		redisRegistryMu.RUnlock()
 
-		if len(registeredRedisClients) == 0 {
+		if len(snapshot) == 0 {
 			return map[string]any{
 				"message": "No Redis clients registered.",
 				"count":   0,
@@ -202,11 +217,11 @@ func registerRedisInspector() {
 		}
 
 		targetName, _ := args["name"].(string)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(parentCtx, redisInfoTimeout)
 		defer cancel()
 
-		results := make([]map[string]any, 0, len(registeredRedisClients))
-		for name, client := range registeredRedisClients {
+		results := make([]map[string]any, 0, len(snapshot))
+		for name, client := range snapshot {
 			if targetName != "" && targetName != name {
 				continue
 			}
@@ -238,14 +253,18 @@ func registerRedisInspector() {
 		}, nil
 	})
 
-	RegisterTool("get_redis_latency", "Measure Redis PING latency (min/avg/max) over 10 samples for all registered clients", map[string]ToolParam{
-		"name":     {Type: "string", Description: "Specific client name (default: all registered clients)", Required: false},
-		"samples":  {Type: "integer", Description: "Number of PING samples (default 10, max 50)", Required: false},
-	}, func(args map[string]any) (any, error) {
+	RegisterToolWithContext("get_redis_latency", "Measure Redis PING latency (min/avg/max) over 10 samples (clamped to 1-50, 10s total budget) for all registered clients", map[string]ToolParam{
+		"name":    {Type: "string", Description: "Specific client name (default: all registered clients)", Required: false},
+		"samples": {Type: "integer", Description: "Number of PING samples (default 10, clamped to 1-50)", Required: false},
+	}, func(parentCtx context.Context, args map[string]any) (any, error) {
 		redisRegistryMu.RLock()
-		defer redisRegistryMu.RUnlock()
+		snapshot := make(map[string]any, len(registeredRedisClients))
+		for k, v := range registeredRedisClients {
+			snapshot[k] = v
+		}
+		redisRegistryMu.RUnlock()
 
-		if len(registeredRedisClients) == 0 {
+		if len(snapshot) == 0 {
 			return map[string]any{
 				"message": "No Redis clients registered.",
 				"count":   0,
@@ -254,12 +273,21 @@ func registerRedisInspector() {
 
 		targetName, _ := args["name"].(string)
 		numSamples := 10
-		if v, ok := args["samples"].(float64); ok && int(v) > 0 && int(v) <= 50 {
+		if v, ok := args["samples"].(float64); ok {
 			numSamples = int(v)
+			if numSamples < redisMinSamples {
+				numSamples = redisMinSamples
+			}
+			if numSamples > redisMaxSamples {
+				numSamples = redisMaxSamples
+			}
 		}
 
-		results := make([]map[string]any, 0, len(registeredRedisClients))
-		for name, client := range registeredRedisClients {
+		totalCtx, totalCancel := context.WithTimeout(parentCtx, redisLatencyTotalBudget)
+		defer totalCancel()
+
+		results := make([]map[string]any, 0, len(snapshot))
+		for name, client := range snapshot {
 			if targetName != "" && targetName != name {
 				continue
 			}
@@ -267,14 +295,24 @@ func registerRedisInspector() {
 
 			var durations []time.Duration
 			var lastErr error
+			budgetHit := false
 			for i := 0; i < numSamples; i++ {
-				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				if totalCtx.Err() != nil {
+					budgetHit = true
+					lastErr = totalCtx.Err()
+					break
+				}
+				ctx, cancel := context.WithTimeout(totalCtx, redisPingTimeout)
 				start := time.Now()
 				_, err := redisCallStringCmd(client, "Ping", ctx)
 				elapsed := time.Since(start)
 				cancel()
 				if err != nil {
 					lastErr = err
+					if totalCtx.Err() != nil {
+						budgetHit = true
+						break
+					}
 					continue
 				}
 				durations = append(durations, elapsed)
@@ -282,6 +320,9 @@ func registerRedisInspector() {
 
 			if len(durations) == 0 {
 				entry["error"] = fmt.Sprintf("All PING attempts failed: %v", lastErr)
+				if budgetHit {
+					entry["budget_exceeded"] = true
+				}
 				results = append(results, entry)
 				continue
 			}
@@ -307,6 +348,9 @@ func registerRedisInspector() {
 			entry["avg"] = avgDur.String()
 			entry["max"] = maxDur.String()
 			entry["successful_pings"] = len(durations)
+			if budgetHit {
+				entry["budget_exceeded"] = true
+			}
 			entry["failed_pings"] = numSamples - len(durations)
 
 			results = append(results, entry)
