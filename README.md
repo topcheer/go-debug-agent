@@ -84,9 +84,9 @@ http://localhost:8080/agent
 
 ## Features
 
-- **Streaming AI responses** with real-time tool call badges (pending / success / error)
+- **Streaming AI responses** with stop-generating support (Stop button / Esc, 15s SSE heartbeat, server-side disconnect cancellation with paired tool history) and real-time tool call badges (pending / success / error, collapsing into `+N` beyond two rows)
 - **Context compression** — automatically summarizes old conversation when token limit is approached
-- **Dark-themed chat UI** with full markdown rendering (tables, code blocks, lists)
+- **Dark-themed chat UI** with full markdown rendering (tables, code blocks with built-in JSON/SQL/shell/log syntax highlighting, lists) and responsive mobile layout (safe areas, keyboard scroll, 44×44 touch targets)
 - **Max tool rounds** (25) with forced final summary when limit is reached
 - **101 diagnostic tools** across **37 inspectors** (97 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
 - **Flight recorder** — process metrics (memory, CPU, GC, requests, errors) sampled every 10 s for the last 2 hours, with trend detection
