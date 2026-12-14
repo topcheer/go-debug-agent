@@ -7,13 +7,15 @@ import (
 	"runtime/pprof"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"unsafe"
 )
 
 // ─── Mutex registry ──────────────────────────────────────────────────────────
 
 var (
-	registeredMutexes   = map[string]*sync.Mutex{}
-	mutexRegistryMu     sync.RWMutex
+	registeredMutexes = map[string]*sync.Mutex{}
+	mutexRegistryMu   sync.RWMutex
 )
 
 // RegisterMutex registers a *sync.Mutex for inspection by the debug agent.
@@ -26,7 +28,7 @@ func RegisterMutex(name string, m *sync.Mutex) {
 
 func registerLocksInspector() {
 	RegisterTool("get_lock_contention", "Get mutex/RWMutex contention stats from the pprof mutex profile. Shows contention time per call site. Requires runtime.SetMutexProfileFraction(1) to be enabled.", map[string]ToolParam{
-		"top_n":    {Type: "integer", Description: "Number of top contention sites to return (default 10)", Required: false},
+		"top_n":     {Type: "integer", Description: "Number of top contention sites to return (default 10)", Required: false},
 		"max_bytes": {Type: "integer", Description: "Max bytes of raw profile output (default 8000)", Required: false},
 	}, func(args map[string]any) (any, error) {
 		defer func() {
@@ -75,7 +77,7 @@ func registerLocksInspector() {
 	})
 
 	RegisterTool("get_block_profile", "Get goroutine blocking profile from pprof. Shows where goroutines block on channels, mutexes, WaitGroups. Requires runtime.SetBlockProfileRate(1) to be enabled.", map[string]ToolParam{
-		"top_n":    {Type: "integer", Description: "Number of top blocking sites to return (default 10)", Required: false},
+		"top_n":     {Type: "integer", Description: "Number of top blocking sites to return (default 10)", Required: false},
 		"max_bytes": {Type: "integer", Description: "Max bytes of raw profile output (default 8000)", Required: false},
 	}, func(args map[string]any) (any, error) {
 		defer func() {
@@ -131,14 +133,14 @@ func registerLocksInspector() {
 		patterns := detectDeadlockPatterns(raw)
 
 		result := map[string]any{
-			"total_goroutines":  runtime.NumGoroutine(),
-			"blocked_on_mutex":  patterns.blockedOnMutex,
-			"blocked_on_channel": patterns.blockedOnChannel,
+			"total_goroutines":     runtime.NumGoroutine(),
+			"blocked_on_mutex":     patterns.blockedOnMutex,
+			"blocked_on_channel":   patterns.blockedOnChannel,
 			"blocked_on_waitgroup": patterns.blockedOnWaitGroup,
-			"semacquire_count":  patterns.semacquireCount,
-			"risk_level":        patterns.riskLevel,
-			"findings":          patterns.findings,
-			"flagged_goroutines": patterns.flaggedGoroutines,
+			"semacquire_count":     patterns.semacquireCount,
+			"risk_level":           patterns.riskLevel,
+			"findings":             patterns.findings,
+			"flagged_goroutines":   patterns.flaggedGoroutines,
 		}
 
 		return result, nil
@@ -393,46 +395,56 @@ func detectDeadlockPatterns(raw string) *deadlockAnalysis {
 }
 
 // isMutexLocked checks if a mutex is currently held using reflection.
+//
+// The layout of sync.Mutex has moved between Go versions: a flat int32 state
+// word, an atomic.Int32 state word, and (Go 1.27) an embedded
+// internal/sync.Mutex{state int32; sema uint32}. mutexStateIsLocked walks the
+// fields (including embedded structs) and reads the first state-sized word it
+// finds. Every read is an atomic load of that word: the host mutates it
+// through Lock/Unlock, so a plain read would be a data race.
 func isMutexLocked(m *sync.Mutex) bool {
 	defer func() {
 		if r := recover(); r != nil {
 		}
 	}()
-
 	rv := reflect.ValueOf(m).Elem()
 	if !rv.IsValid() || rv.Kind() != reflect.Struct {
 		return false
 	}
+	return mutexStateIsLocked(rv, 0)
+}
 
-	// sync.Mutex has an internal state field. In Go 1.19+ it uses atomic.Int32.
-	// If the state field is non-zero, the mutex is locked.
+const mutexStateWalkDepth = 3
+
+// mutexStateIsLocked reports whether the first int32/uint32 state word of a
+// sync.Mutex (or an embedded struct that holds one) is non-zero.
+func mutexStateIsLocked(rv reflect.Value, depth int) bool {
+	if depth > mutexStateWalkDepth || !rv.IsValid() || rv.Kind() != reflect.Struct {
+		return false
+	}
 	for i := 0; i < rv.NumField(); i++ {
 		f := rv.Field(i)
-		if !f.IsValid() {
+		if !f.IsValid() || !f.CanAddr() {
 			continue
 		}
-
-		// Check for atomic.Int32 field (Go 1.19+)
-		if f.Type().PkgPath() == "sync/atomic" && (f.Type().Name() == "Int32" || f.Type().Name() == "Uint32") {
-			// Read the value inside atomic.Int32
-			for j := 0; j < f.NumField(); j++ {
-				inner := f.Field(j)
-				if (inner.Kind() == reflect.Int32 || inner.Kind() == reflect.Uint32) && inner.CanAddr() {
-					val := inner.Int()
-					if val != 0 {
-						return true
-					}
-				}
+		switch {
+		case f.Kind() == reflect.Int32:
+			if atomic.LoadInt32((*int32)(unsafe.Pointer(f.UnsafeAddr()))) != 0 {
+				return true
 			}
-		}
-
-		// Check for plain int32 (older Go)
-		if f.Kind() == reflect.Int32 && f.CanAddr() {
-			if f.Int() != 0 {
+		case f.Kind() == reflect.Uint32 && f.Type().PkgPath() == "sync/atomic":
+			// The word inside atomic.Uint32 (older layouts used atomic.Int32,
+			// handled by the Int32 case above).
+			if atomic.LoadUint32((*uint32)(unsafe.Pointer(f.UnsafeAddr()))) != 0 {
+				return true
+			}
+		case f.Kind() == reflect.Struct && f.Type().PkgPath() != "sync":
+			// Embedded internal/sync.Mutex (Go 1.27): descend into it. The
+			// sync package itself only holds the noCopy marker.
+			if mutexStateIsLocked(f, depth+1) {
 				return true
 			}
 		}
 	}
-
 	return false
 }

@@ -3,6 +3,7 @@ package debugagent
 import (
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 )
 
@@ -92,13 +93,15 @@ func extractWaitGroupState(wg *sync.WaitGroup) (counter int32, waiters int32) {
 }
 
 // readAtomicUint64 reads the underlying uint64 value from an atomic.Uint64
-// reflect.Value by navigating its internal struct.
+// reflect.Value with an atomic load. The host mutates this word through
+// wg.Add/Done, so a plain dereference would be a data race (and could read a
+// torn value on 32-bit platforms).
 func readAtomicUint64(rv reflect.Value) uint64 {
 	for j := 0; j < rv.NumField(); j++ {
 		inner := rv.Field(j)
 		if inner.Kind() == reflect.Uint64 && inner.CanAddr() {
-			ptr := unsafe.Pointer(inner.UnsafeAddr())
-			return *(*uint64)(ptr)
+			ptr := (*uint64)(unsafe.Pointer(inner.UnsafeAddr()))
+			return atomic.LoadUint64(ptr)
 		}
 	}
 	return 0

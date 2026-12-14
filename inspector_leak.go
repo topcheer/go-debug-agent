@@ -33,6 +33,11 @@ func registerLeakInspector() {
 		snap := captureHeapSnapshot()
 
 		heapSnapshotMu.Lock()
+		// The ID comes from the shared counter, so it is assigned under the
+		// same lock as the slice: read-only tools run concurrently (M5), and
+		// two snapshots taken in one turn must never share an ID.
+		heapSnapshotSeq++
+		snap.ID = fmtSprintf("heap-%03d", heapSnapshotSeq)
 		heapSnapshots = append(heapSnapshots, snap)
 		// Keep last 50 snapshots
 		if len(heapSnapshots) > 50 {
@@ -150,11 +155,10 @@ func registerLeakInspector() {
 	})
 }
 
-// captureHeapSnapshot takes a point-in-time snapshot of the heap.
+// captureHeapSnapshot takes a point-in-time snapshot of the heap. The caller
+// assigns the ID under heapSnapshotMu.
 func captureHeapSnapshot() HeapSnapshot {
-	heapSnapshotSeq++
 	snap := HeapSnapshot{
-		ID:         fmtSprintf("heap-%03d", heapSnapshotSeq),
 		Timestamp:  time.Now(),
 		TypeBytes:  map[string]int64{},
 		TypeCounts: map[string]int64{},
