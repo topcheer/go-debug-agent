@@ -92,13 +92,22 @@ func registerRuntimeInspector() {
 		}, nil
 	})
 
-	RegisterTool("get_gc_stats", "Get GC statistics: pause times, collection count", nil, func(args map[string]any) (any, error) {
+	RegisterTool("get_gc_stats", "GC since start: collections, total pause ms, live heap bytes and the end time of the last collection.", nil, func(args map[string]any) (any, error) {
 		var stats debug.GCStats
 		debug.ReadGCStats(&stats)
+		// The live heap: one on-demand ReadMemStats (about 70 microseconds of
+		// stop-the-world on current Go versions).
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
 		return map[string]any{
-			"num_gc":      stats.NumGC,
-			"pause_total": stats.PauseTotal.String(),
-			"last_gc":     stats.LastGC.Format(time.RFC3339),
+			"num_gc":            stats.NumGC,
+			"pause_total":       stats.PauseTotal.String(),
+			"last_gc":           stats.LastGC.Format(time.RFC3339),
+			"collection_count":  int(stats.NumGC),
+			"generation_counts": nil, // Go's collector has no generations
+			"pause_total_ms":    float64(stats.PauseTotal.Nanoseconds()) / 1e6,
+			"heap_size_bytes":   m.HeapAlloc,
+			"error":             nil,
 		}, nil
 	})
 

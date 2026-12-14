@@ -102,7 +102,7 @@ http://localhost:8080/agent
 | `get_mem_stats` | Detailed runtime.MemStats: HeapAlloc, HeapSys, NumGC, PauseNs |
 | `trigger_gc` | Force GC with before/after comparison *(mutating: hidden unless `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)* |
 | `get_runtime_info` | Go version, CPU cores, GOMAXPROCS |
-| `get_gc_stats` | GC pause times, collection count |
+| `get_gc_stats` | GC since start: collection_count, pause_total_ms, heap_size_bytes, last_gc (plus Go's num_gc and pause_total) |
 | `get_cpu_profile` | Sample goroutine profile for a short duration |
 
 ### Goroutine Inspector
