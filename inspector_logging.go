@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +45,25 @@ func LogCapture(entry LogEntry) {
 	}
 }
 
+// logLevelRank maps a level name to its rank (debug < info < warn < error <
+// fatal) so a filter can ask for "at least this level". The second result is
+// false for a level the buffer does not know.
+func logLevelRank(level string) (int, bool) {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "debug", "trace":
+		return 0, true
+	case "info":
+		return 1, true
+	case "warn", "warning":
+		return 2, true
+	case "error":
+		return 3, true
+	case "fatal", "panic":
+		return 4, true
+	}
+	return 0, false
+}
+
 func logBufferSnapshot() []LogEntry {
 	logBufferMu.Lock()
 	defer logBufferMu.Unlock()
@@ -74,39 +94,108 @@ func RegisterLogger(name string, logger any) {
 }
 
 func registerLoggingInspector() {
-	RegisterTool("get_log_buffer", "Return recent log entries from the built-in ring buffer (last 100 entries)", map[string]ToolParam{
-		"limit":  {Type: "integer", Description: "Max number of entries to return (default 100)", Required: false},
-		"level":  {Type: "string", Description: "Filter by log level (debug/info/warn/error)", Required: false},
-		"source": {Type: "string", Description: "Filter by source name", Required: false},
+	RegisterTool("get_log_buffer", "Most recent log entries, newest first, filtered by lowest level, source, text and age (default 50, max 200).", map[string]ToolParam{
+		"limit":         {Type: "integer", Description: "Max entries to return (default 50, max 200)", Required: false},
+		"level":         {Type: "string", Description: "Lowest level to return: debug, info, warn, error, fatal", Required: false},
+		"source":        {Type: "string", Description: "Only this logger (source name)", Required: false},
+		"contains":      {Type: "string", Description: "Only entries whose message holds this text (case-insensitive)", Required: false},
+		"since_seconds": {Type: "integer", Description: "Only entries newer than this many seconds", Required: false},
 	}, func(args map[string]any) (any, error) {
 		entries := logBufferSnapshot()
 
-		limit := len(entries)
-		if v, ok := args["limit"].(float64); ok && int(v) > 0 && int(v) < limit {
+		limit := 50
+		if v, ok := args["limit"].(float64); ok && int(v) > 0 {
 			limit = int(v)
+		}
+		if limit > 200 {
+			limit = 200
 		}
 
 		levelFilter, _ := args["level"].(string)
+		levelFilter = strings.ToLower(strings.TrimSpace(levelFilter))
+		if levelFilter == "warning" {
+			levelFilter = "warn"
+		}
+		minLevel, levelOK := logLevelRank(levelFilter)
 		sourceFilter, _ := args["source"].(string)
+		containsFilter, _ := args["contains"].(string)
+		containsLower := strings.ToLower(containsFilter)
+		sinceSeconds := 0
+		if v, ok := args["since_seconds"].(float64); ok && int(v) > 0 {
+			sinceSeconds = int(v)
+		}
+		var cutoff time.Time
+		if sinceSeconds > 0 {
+			cutoff = time.Now().Add(-time.Duration(sinceSeconds) * time.Second)
+		}
 
-		var filtered []LogEntry
-		for _, e := range entries {
-			if levelFilter != "" && e.Level != strings.ToLower(levelFilter) {
-				continue
+		// Newest first by the entry's own timestamp (stable for ties).
+		sorted := make([]LogEntry, len(entries))
+		copy(sorted, entries)
+		sort.SliceStable(sorted, func(i, j int) bool {
+			ti, ei := time.Parse(time.RFC3339Nano, sorted[i].Timestamp)
+			tj, ej := time.Parse(time.RFC3339Nano, sorted[j].Timestamp)
+			if ei != nil || ej != nil {
+				return false
+			}
+			return ti.After(tj)
+		})
+
+		out := make([]map[string]any, 0)
+		for i := 0; i < len(sorted) && len(out) < limit; i++ {
+			e := sorted[i]
+			if levelOK {
+				rank, known := logLevelRank(strings.ToLower(e.Level))
+				if !known || rank < minLevel {
+					continue
+				}
 			}
 			if sourceFilter != "" && e.Source != sourceFilter {
 				continue
 			}
-			filtered = append(filtered, e)
-		}
-		if len(filtered) > limit {
-			filtered = filtered[len(filtered)-limit:]
+			if containsLower != "" && !strings.Contains(strings.ToLower(e.Message), containsLower) {
+				continue
+			}
+			if !cutoff.IsZero() {
+				if ts, err := time.Parse(time.RFC3339Nano, e.Timestamp); err != nil || ts.Before(cutoff) {
+					continue
+				}
+			}
+			var source, exception any
+			if e.Source != "" {
+				source = e.Source
+			}
+			for _, k := range []string{"exception", "panic", "error"} {
+				if s, ok := e.Fields[k].(string); ok && s != "" {
+					exception = s
+					break
+				}
+			}
+			item := map[string]any{
+				"timestamp": e.Timestamp,
+				"level":     e.Level,
+				"source":    source,
+				"message":   e.Message,
+				"exception": exception,
+			}
+			if len(e.Fields) > 0 {
+				item["fields"] = e.Fields
+			}
+			out = append(out, item)
 		}
 
 		return map[string]any{
 			"total_in_buffer": len(logBuffer),
-			"returned":        len(filtered),
-			"entries":         filtered,
+			"total":           len(logBuffer),
+			"returned":        len(out),
+			"entries":         out,
+			"filters": map[string]any{
+				"level":         levelFilter,
+				"source":        sourceFilter,
+				"contains":      containsFilter,
+				"since_seconds": sinceSeconds,
+				"limit":         limit,
+			},
 		}, nil
 	})
 
