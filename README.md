@@ -16,6 +16,8 @@ An AI-powered runtime debugging agent that embeds directly into your Go applicat
 | 1.26       | Tested |
 
 > Requires Go 1.25.0 or later (as declared in `go.mod`). No experimental features used.
+>
+> The scheduler gauges of `get_runtime_metrics` (`goroutines_running`, `goroutines_runnable`, `goroutines_waiting`, `goroutines_not_in_go`, `threads_total`, `goroutines_created_total`) need Go 1.26 or later; on Go 1.25 they are omitted and listed under `go.unavailable_metrics`.
 
 ## Add it with an AI coding agent
 
