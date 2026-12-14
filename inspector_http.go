@@ -2,6 +2,7 @@ package debugagent
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -250,7 +251,7 @@ func registerHTTPTrackerInspector() {
 			}
 		}
 		n := len(durations)
-		pct := func(p float64) float64 { return durations[min(int(float64(p*float64(n)))-1, n-1)] }
+		pct := func(p float64) float64 { return durations[nearestRankIndex(p, n)] }
 		errorCount := 0
 		for _, r := range reqs {
 			if r.Status >= 400 {
@@ -277,4 +278,22 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// nearestRankIndex maps a percentile p in [0, 1] onto an index of n sorted
+// values using the nearest-rank definition (ceil(p*n)-1, clamped to [0, n-1]).
+// int(p*n)-1 was used before: it is -1 for a single value and one rank too
+// low whenever p*n is not an integer.
+func nearestRankIndex(p float64, n int) int {
+	if n <= 0 {
+		return 0
+	}
+	idx := int(math.Ceil(p*float64(n))) - 1
+	// Floating point can make p*n land just below an integer (0.99*100 =
+	// 99.00000000000001 is fine, but 0.29*100 = 28.999999999999996 is not);
+	// round to the nearest integer first so ceil is taken on the intended value.
+	if frac := p*float64(n) - math.Round(p*float64(n)); math.Abs(frac) < 1e-9 {
+		idx = int(math.Round(p*float64(n))) - 1
+	}
+	return max(0, min(idx, n-1))
 }
