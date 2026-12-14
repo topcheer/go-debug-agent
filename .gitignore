@@ -10,6 +10,7 @@
 .env
 __pycache__/
 demo-recordings/
+demo/demo
 node_modules/
 page-tests/page.html
 vendor/
