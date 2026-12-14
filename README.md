@@ -195,7 +195,7 @@ defer end(status) // status = the response code you are about to write
 ### Logging Inspector
 | Tool | Description |
 |------|-------------|
-| `get_log_buffer` | Most recent log entries, newest first, filtered by lowest level, source, text and age (default 50, max 200) |
+| `get_log_buffer` | Most recent log entries, newest first, filtered by lowest level, source, text and age (default 20, max 200) |
 | `get_log_level` | Current log level for all registered loggers (slog, zap, zerolog) |
 | `set_log_level` | Dynamically set the log level for a registered logger *(mutating: hidden unless `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)* |
 | `register_logger` | Register a logger for runtime inspection *(mutating: hidden unless `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)* |

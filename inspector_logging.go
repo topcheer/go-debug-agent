@@ -94,8 +94,8 @@ func RegisterLogger(name string, logger any) {
 }
 
 func registerLoggingInspector() {
-	RegisterTool("get_log_buffer", "Most recent log entries, newest first, filtered by lowest level, source, text and age (default 50, max 200).", map[string]ToolParam{
-		"limit":         {Type: "integer", Description: "Max entries to return (default 50, max 200)", Required: false},
+	RegisterTool("get_log_buffer", "Most recent log entries, newest first, filtered by lowest level, source, text and age (default 20, max 200).", map[string]ToolParam{
+		"limit":         {Type: "integer", Description: "Max entries to return (default 20, max 200)", Required: false},
 		"level":         {Type: "string", Description: "Lowest level to return: debug, info, warn, error, fatal", Required: false},
 		"source":        {Type: "string", Description: "Only this logger (source name)", Required: false},
 		"contains":      {Type: "string", Description: "Only entries whose message holds this text (case-insensitive)", Required: false},
@@ -103,7 +103,7 @@ func registerLoggingInspector() {
 	}, func(args map[string]any) (any, error) {
 		entries := logBufferSnapshot()
 
-		limit := 50
+		limit := 20
 		if v, ok := args["limit"].(float64); ok && int(v) > 0 {
 			limit = int(v)
 		}

@@ -1,6 +1,7 @@
 package debugagent
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -21,8 +22,20 @@ func TestM8GetLogBuffer_EmptyReturnsEveryCommonKey(t *testing.T) {
 			t.Errorf("filters.%s missing: %v", k, filters)
 		}
 	}
-	if filters["limit"] != 50 {
-		t.Errorf("filters.limit = %v, want the contract default 50", filters["limit"])
+	if filters["limit"] != 20 {
+		t.Errorf("filters.limit = %v, want the contract default 20", filters["limit"])
+	}
+}
+
+func TestM8GetLogBuffer_DefaultReturnsTwenty(t *testing.T) {
+	withEmptyLogBuffer(t)
+	now := time.Now()
+	for i := 0; i < 60; i++ {
+		LogCapture(LogEntry{Timestamp: now.Add(time.Duration(i) * time.Millisecond).Format(time.RFC3339Nano), Level: "info", Message: fmt.Sprintf("entry %d", i)})
+	}
+	res := runToolObject(t, "get_log_buffer", nil)
+	if res["returned"] != 20 || res["total"] != 60 {
+		t.Errorf("total/returned = %v/%v, want 60/20 with the default limit", res["total"], res["returned"])
 	}
 }
 
