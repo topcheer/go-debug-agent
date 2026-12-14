@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -253,9 +254,10 @@ func registerRedisInspector() {
 		}, nil
 	})
 
-	RegisterToolWithContext("get_redis_latency", "Measure Redis PING latency (min/avg/max) over 10 samples (clamped to 1-50, 10s total budget) for all registered clients", map[string]ToolParam{
-		"name":    {Type: "string", Description: "Specific client name (default: all registered clients)", Required: false},
-		"samples": {Type: "integer", Description: "Number of PING samples (default 10, clamped to 1-50)", Required: false},
+	RegisterToolWithContext("get_redis_latency", "Redis PING round-trip per registered client: samples, successful/failed pings, min/avg/max in ms (10 samples, 1-50, 10s total budget).", map[string]ToolParam{
+		"name":        {Type: "string", Description: "Specific client name (default: all registered clients)", Required: false},
+		"client_name": {Type: "string", Description: "Only this client (same as name; default: all)", Required: false},
+		"samples":     {Type: "integer", Description: "Number of PING samples (default 10, clamped to 1-50)", Required: false},
 	}, func(parentCtx context.Context, args map[string]any) (any, error) {
 		redisRegistryMu.RLock()
 		snapshot := make(map[string]any, len(registeredRedisClients))
@@ -266,12 +268,17 @@ func registerRedisInspector() {
 
 		if len(snapshot) == 0 {
 			return map[string]any{
-				"message": "No Redis clients registered.",
-				"count":   0,
+				"message":      "No Redis clients registered. Call debugagent.RegisterRedisClient(name, client) to enable latency measurement.",
+				"count":        0,
+				"client_count": 0,
+				"clients":      []map[string]any{},
 			}, nil
 		}
 
-		targetName, _ := args["name"].(string)
+		targetName, _ := args["client_name"].(string)
+		if targetName == "" {
+			targetName, _ = args["name"].(string)
+		}
 		numSamples := 10
 		if v, ok := args["samples"].(float64); ok {
 			numSamples = int(v)
@@ -286,11 +293,19 @@ func registerRedisInspector() {
 		totalCtx, totalCancel := context.WithTimeout(parentCtx, redisLatencyTotalBudget)
 		defer totalCancel()
 
+		// The common keys of the M8 contract are milliseconds with 3 decimals.
+		ms := func(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 		results := make([]map[string]any, 0, len(snapshot))
-		for name, client := range snapshot {
+		clientNames := make([]string, 0, len(snapshot))
+		for name := range snapshot {
+			clientNames = append(clientNames, name)
+		}
+		sort.Strings(clientNames)
+		for _, name := range clientNames {
 			if targetName != "" && targetName != name {
 				continue
 			}
+			client := snapshot[name]
 			entry := map[string]any{"name": name, "samples": numSamples}
 
 			var durations []time.Duration
@@ -320,9 +335,10 @@ func registerRedisInspector() {
 
 			if len(durations) == 0 {
 				entry["error"] = fmt.Sprintf("All PING attempts failed: %v", lastErr)
-				if budgetHit {
-					entry["budget_exceeded"] = true
-				}
+				entry["min_ms"], entry["avg_ms"], entry["max_ms"] = nil, nil, nil
+				entry["successful_pings"] = 0
+				entry["failed_pings"] = numSamples
+				entry["budget_exceeded"] = budgetHit
 				results = append(results, entry)
 				continue
 			}
@@ -347,18 +363,21 @@ func registerRedisInspector() {
 			entry["min"] = minDur.String()
 			entry["avg"] = avgDur.String()
 			entry["max"] = maxDur.String()
+			entry["min_ms"] = ms(minDur)
+			entry["avg_ms"] = ms(avgDur)
+			entry["max_ms"] = ms(maxDur)
 			entry["successful_pings"] = len(durations)
-			if budgetHit {
-				entry["budget_exceeded"] = true
-			}
 			entry["failed_pings"] = numSamples - len(durations)
+			entry["budget_exceeded"] = budgetHit
 
 			results = append(results, entry)
 		}
 
 		return map[string]any{
-			"count":   len(results),
-			"clients": results,
+			"count":        len(results),
+			"clients":      results,
+			"client_count": len(snapshot),
+			"message":      nil,
 		}, nil
 	})
 }
