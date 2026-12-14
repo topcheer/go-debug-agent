@@ -287,9 +287,9 @@ sockets by state and flags `CLOSE_WAIT` build-up.
 ### CPU Profiler Inspector
 | Tool | Description |
 |------|-------------|
-| `start_cpu_profile` | Start a CPU profiling session |
-| `stop_cpu_profile` | Stop CPU profiling and return collected profile data |
-| `get_top_functions` | Get top CPU-consuming functions from the current profile |
+| `start_cpu_profile` | Start sampling the CPU use of the whole process and return at once (status, active, duration_seconds default 10, started_at) |
+| `stop_cpu_profile` | Stop the running CPU profile or read the last one (status stopped/completed/not_running, elapsed_seconds, total_samples, top_functions) |
+| `get_top_functions` | Top functions of the last CPU profile sorted by total, self, samples or calls (limit 1-200) |
 
 ### Memory Leak Detector Inspector
 | Tool | Description |
@@ -506,7 +506,7 @@ conversation turn.
   `trigger_gc` 10 s cooldown.
 - **Clamped parameters**: `get_cpu_profile` `duration_seconds` is clamped to
   `1–10` (default `3`); `start_cpu_profile` `duration_seconds` is clamped to
-  `1–120` (default `30`); `get_redis_latency` `samples` is clamped to `1–50`
+  `1–120` (default `10`); `get_redis_latency` `samples` is clamped to `1–50`
   (default `10`); `batch_test_endpoints` caps batches at `20` items.
 - **Concurrency**: when the model requests multiple tool calls in one turn,
   contiguous read-only calls run concurrently (max `4` in flight) and results
