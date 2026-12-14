@@ -190,9 +190,15 @@ func hashSessionID(raw string) string {
 // ─── Value-pattern redaction (M3 Rule 4) ─────────────────────────────────────
 
 var (
-	pemBlockRe          = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	pemTruncatedRe      = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*`)
-	jwtValueRe          = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b`)
+	pemBlockRe     = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	pemTruncatedRe = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*`)
+	// R7: a token starts with eyJ, goes on with at least 4 base64url
+	// characters and is followed by two or more dot-separated segments; every
+	// further segment belongs to the token and a segment after the first may
+	// be empty (an encrypted token whose key is not in it). \b stands in for
+	// the "not next to a letter, digit or underscore" rule (Go has no
+	// lookaround). The whole token is masked, never its first three segments.
+	jwtValueRe          = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*){2,}\b`)
 	secretPrefixRe      = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{6,}|ghp_[A-Za-z0-9_]{6,}|github_pat_[A-Za-z0-9_]{6,}|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{10,}|xox[a-zA-Z]-[0-9A-Za-z-]{6,}|glpat-[0-9A-Za-z_-]{6,}|hvs\.[0-9A-Za-z_-]{6,})`)
 	urlCredsRe          = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s@:]*):([^/\s@]+)@`)
 	connStringSecretRe  = regexp.MustCompile(`(?i)(\b(?:password|pwd|accountkey|sharedaccesskey)\s*=\s*)(?:"[^"]*"|'[^']*'|[^;\s,&"']+)`)
