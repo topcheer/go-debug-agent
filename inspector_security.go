@@ -379,33 +379,79 @@ func registerSecurityInspector() {
 		}, nil
 	})
 
-	RegisterTool("get_active_sessions", "List active user sessions from registered session stores (session ID, user ID, creation time, last access, IP)", map[string]ToolParam{
-		"store": {Type: "string", Description: "Specific session store name (default: all registered stores)", Required: false},
+	RegisterTool("get_active_sessions", "Active user sessions from registered session stores (session IDs hashed): per store active_count and sessions (session_id, user, created_at, expires_at).", map[string]ToolParam{
+		"store":      {Type: "string", Description: "Specific session store name (default: all registered stores)", Required: false},
+		"store_name": {Type: "string", Description: "Only this store (same as store; default: all)", Required: false},
 	}, func(args map[string]any) (any, error) {
 		securityMu.RLock()
 		defer securityMu.RUnlock()
 
 		if len(registeredSessionStores) == 0 {
 			return map[string]any{
-				"message": "No session stores registered. Call debugagent.RegisterSessionStore(name, store) to enable session inspection.",
-				"count":   0,
+				"message":        "No session stores registered. Call debugagent.RegisterSessionStore(name, store) to enable session inspection.",
+				"count":          0,
+				"stores":         []map[string]any{},
+				"total_sessions": 0,
 			}, nil
 		}
 
-		targetStore, _ := args["store"].(string)
-		stores := make([]map[string]any, 0, len(registeredSessionStores))
-		for name, store := range registeredSessionStores {
+		targetStore, _ := args["store_name"].(string)
+		if targetStore == "" {
+			targetStore, _ = args["store"].(string)
+		}
+		names := make([]string, 0, len(registeredSessionStores))
+		for name := range registeredSessionStores {
 			if targetStore != "" && targetStore != name {
 				continue
 			}
+			names = append(names, name)
+		}
+		sort.Strings(names)
+
+		stores := make([]map[string]any, 0, len(names))
+		totalSessions := 0
+		anyCounted := false
+		for _, name := range names {
 			entry := map[string]any{"name": name}
-			extractSessionInfo(store, entry)
+			extractSessionInfo(registeredSessionStores[name], entry)
+			switch s := entry["sessions"].(type) {
+			case map[string]any:
+				// a store that returned one record: a list of one
+				entry["sessions"] = []map[string]any{s}
+			}
+			if sessions, ok := entry["sessions"].([]map[string]any); ok {
+				entry["active_count"] = len(sessions)
+				totalSessions += len(sessions)
+				anyCounted = true
+				for _, s := range sessions {
+					ensureSessionCommonKeys(s)
+				}
+			} else {
+				if entry["active_count"] == nil {
+					entry["active_count"] = nil
+					entry["error"] = "store exposes no session list (ListSessions/GetAll/Sessions/Active method or map of sessions)"
+				}
+				entry["sessions"] = nil
+				if c, ok := entry["active_count"].(int); ok {
+					totalSessions += c
+					anyCounted = true
+				}
+			}
+			if entry["sessions"] == nil {
+				entry["sessions"] = nil
+			}
 			stores = append(stores, entry)
 		}
 
+		var message any
+		if !anyCounted {
+			message = "No session count could be read from the listed stores. Register a store with a ListSessions/GetAll/Sessions/Active method or a map of sessions."
+		}
 		return map[string]any{
-			"count":  len(stores),
-			"stores": stores,
+			"count":          len(stores),
+			"stores":         stores,
+			"total_sessions": totalSessions,
+			"message":        message,
 		}, nil
 	})
 
@@ -526,6 +572,40 @@ func extractSessionInfo(store any, entry map[string]any) {
 	}
 	if v.Kind() == reflect.Struct {
 		extractSessionRecord(store, entry)
+	}
+}
+
+// ensureSessionCommonKeys adds the contract's per-session keys to an entry
+// when the store spelled them differently: session_id (8-character hash),
+// user, created_at, expires_at. Missing information stays null.
+func ensureSessionCommonKeys(entry map[string]any) {
+	firstString := func(keys ...string) any {
+		for _, k := range keys {
+			if v, ok := entry[k].(string); ok && v != "" {
+				return v
+			}
+		}
+		return nil
+	}
+	if sid, ok := entry["session_id"].(string); ok && sid != "" {
+		// already hashed by extractSessionRecord
+	} else if raw := firstString("id", "sessionID", "session", "sid"); raw != nil {
+		if s, ok := raw.(string); ok {
+			entry["session_id"] = hashSessionID(s)
+		} else {
+			entry["session_id"] = nil
+		}
+	} else {
+		entry["session_id"] = nil
+	}
+	if _, ok := entry["user"]; !ok {
+		entry["user"] = firstString("user_id", "userID", "userId", "username", "user_name", "owner")
+	}
+	if _, ok := entry["created_at"]; !ok {
+		entry["created_at"] = firstString("createdAt", "CreatedAt", "created", "login_at", "issued_at")
+	}
+	if _, ok := entry["expires_at"]; !ok {
+		entry["expires_at"] = firstString("expiresAt", "ExpiresAt", "expiry", "expires", "valid_until")
 	}
 }
 
