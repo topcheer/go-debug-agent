@@ -22,9 +22,9 @@ func registerRegistryInspector() {
 		}
 
 		return map[string]any{
-			"total_tools":     totalTools,
+			"total_tools":      totalTools,
 			"total_inspectors": len(list),
-			"services":        list,
+			"services":         list,
 		}, nil
 	})
 
@@ -33,9 +33,9 @@ func registerRegistryInspector() {
 		deps := buildDependencyGraph()
 
 		return map[string]any{
-			"component_count":   len(deps),
-			"dependencies":      deps,
-			"note":              "Dependencies are inferred from registered components (DBs, caches, loggers, etc.)",
+			"component_count": len(deps),
+			"dependencies":    deps,
+			"note":            "Dependencies are inferred from registered components (DBs, caches, loggers, etc.)",
 		}, nil
 	})
 }
@@ -127,6 +127,7 @@ func inferInspectorName(toolName string) string {
 		{"get_context", "context"},
 		{"get_wait", "sync"},
 		{"get_security", "security"},
+		{"get_cors", "security"},
 		{"get_health", "health"},
 		{"get_schedul", "scheduler"},
 		{"get_recent_error", "error"},

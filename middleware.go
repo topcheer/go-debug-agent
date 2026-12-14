@@ -39,6 +39,7 @@ func Middleware(config *AgentConfig) http.Handler {
 	}
 	engine := NewDebugEngine(cfg)
 	configureRuntimeSwitch(cfg)
+	recordAgentCORS(cfg)
 	base := cfg.BasePath
 	limiter := newRateLimiter(cfg.RateLimitPerMinute)
 	trustedProxies := parseTrustedProxies(cfg.TrustedProxies)

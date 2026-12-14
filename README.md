@@ -1,12 +1,12 @@
 # Go Debug Agent
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/topcheer/go-debug-agent.svg)](https://pkg.go.dev/github.com/topcheer/go-debug-agent)
-![Tools](https://img.shields.io/badge/tools-101-blue)
+![Tools](https://img.shields.io/badge/tools-104-blue)
 ![Inspectors](https://img.shields.io/badge/inspectors-37-green)
 ![Go](https://img.shields.io/badge/Go-1.25%2B-00ADD8)
 ![go.mod](https://img.shields.io/badge/go.mod-v1.25.0-informational)
 
-An AI-powered runtime debugging agent that embeds directly into your Go application. Add one import, configure an LLM key, and chat with your live app at `/agent` to inspect goroutines, memory, GC, database connections, Redis, GORM models, Gin routes, pprof profiles, build info, HTTP requests, locks & deadlocks, migrations, config, feature flags, endpoint coverage, connection pools, and more — **101 diagnostic tools across 37 inspectors**.
+An AI-powered runtime debugging agent that embeds directly into your Go application. Add one import, configure an LLM key, and chat with your live app at `/agent` to inspect goroutines, memory, GC, database connections, Redis, GORM models, Gin routes, pprof profiles, build info, HTTP requests, locks & deadlocks, migrations, config, feature flags, endpoint coverage, connection pools, and more — **104 diagnostic tools across 37 inspectors**.
 
 ## Version Support
 
@@ -88,11 +88,11 @@ http://localhost:8080/agent
 - **Context compression** — automatically summarizes old conversation when token limit is approached
 - **Dark-themed chat UI** with full markdown rendering (tables, code blocks with built-in JSON/SQL/shell/log syntax highlighting, lists) and responsive mobile layout (safe areas, keyboard scroll, 44×44 touch targets)
 - **Max tool rounds** (25) with forced final summary when limit is reached
-- **101 diagnostic tools** across **37 inspectors** (97 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
+- **104 diagnostic tools** across **37 inspectors** (100 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
 - **Flight recorder** — process metrics (memory, CPU, GC, requests, errors) sampled every 10 s for the last 2 hours, with trend detection
 - Zero external dependencies (no Datadog, no Grafana, no APM)
 
-## Inspectors & Tools (101)
+## Inspectors & Tools (104)
 
 ### Runtime Inspector
 | Tool | Description |
@@ -171,6 +171,7 @@ defer end(status) // status = the response code you are about to write
 
 | `get_chi_routes` | List all registered Chi routes (pattern, methods) from registered chi.Router instances |
 | `get_echo_routes` | List all registered Echo routes (method, path, name) from registered echo.Echo instances |
+| `get_routes` | All registered routes in one list across frameworks (gin, echo, chi, net/http via `RegisterRoutes`): framework, path, methods, handler name |
 
 ### GORM Inspector
 | Tool | Description |
@@ -261,6 +262,7 @@ sockets by state and flags `CLOSE_WAIT` build-up.
 | `get_config_snapshot` | All registered config values (secrets redacted as `[REDACTED]`) |
 | `get_env_vars` | Process environment variables with prefix filter |
 | `get_config_diff` | Compare registered defaults vs actual values |
+| `get_config_sources` | Where each key of each registered config comes from (env, file, default, override), from `RegisterConfigSources` |
 
 ### Feature Flags Inspector
 | Tool | Description |
@@ -342,6 +344,7 @@ sockets by state and flags `CLOSE_WAIT` build-up.
 | `get_active_sessions` | List active user sessions from registered session stores (hashed session ID, user ID, creation time, last access, IP) |
 | `get_auth_config` | List all registered auth middleware configs (JWT secret presence, OAuth providers, session settings, API key headers) |
 | `get_password_policy` | Show configured password requirements (min length, complexity rules, expiry) from registered auth configs |
+| `get_cors_config` | CORS policy in effect: allowed origins, methods, headers, credentials, max age and where it was read from (`RegisterCorsConfig`; else the agent's own) |
 
 ### WebSocket Inspector
 | Tool | Description |

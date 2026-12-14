@@ -12,7 +12,11 @@ import (
 
 var (
 	registeredConfigs = map[string]any{}
-	configRegistryMu  sync.RWMutex
+	// configSources holds the registered provenance of each key of a
+	// registered config (M8 contract get_config_sources): env, file, default,
+	// override. Only configs listed here have a source to report.
+	configSources    = map[string]map[string]string{}
+	configRegistryMu sync.RWMutex
 )
 
 // RegisterConfig registers a configuration struct/value for inspection.
@@ -21,6 +25,20 @@ func RegisterConfig(name string, config any) {
 	configRegistryMu.Lock()
 	defer configRegistryMu.Unlock()
 	registeredConfigs[name] = config
+}
+
+// RegisterConfigSources records where the value of each key of a registered
+// configuration comes from ("env", "file", "default", "override"), for
+// get_config_sources. Keys of the configuration that are not listed have no
+// known source and are not reported by that tool.
+func RegisterConfigSources(name string, sources map[string]string) {
+	configRegistryMu.Lock()
+	defer configRegistryMu.Unlock()
+	copied := make(map[string]string, len(sources))
+	for k, v := range sources {
+		copied[k] = v
+	}
+	configSources[name] = copied
 }
 
 func registerConfigInspector() {

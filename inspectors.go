@@ -50,4 +50,9 @@ func initInspectors() {
 
 	// flight recorder: metric history and trends
 	registerHistoryInspector()
+
+	// M8 contracts: get_config_sources, get_cors_config, get_routes
+	registerConfigSourcesInspector()
+	registerCorsInspector()
+	registerUnifiedRoutesInspector()
 }
