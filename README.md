@@ -91,6 +91,8 @@ http://localhost:8080/agent
 - **Dark-themed chat UI** with full markdown rendering (tables, code blocks with built-in JSON/SQL/shell/log syntax highlighting, lists) and responsive mobile layout (safe areas, keyboard scroll, 44×44 touch targets)
 - **Max tool rounds** (25) with forced final summary when limit is reached
 - **107 diagnostic tools** across **37 inspectors** (103 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
+- **Runtime deep-dives** — allocation profile by call site, curated `runtime/metrics` with GC tuning (GOGC, GOMEMLIMIT, cgroup memory limit), and goroutines new, finished or still blocked between two calls
+- **Configuration visibility** — registered configuration sources, the CORS policy in effect and every registered route in one list
 - **Flight recorder** — process metrics (memory, CPU, GC, requests, errors) sampled every 10 s for the last 2 hours, with trend detection
 - Zero external dependencies (no Datadog, no Grafana, no APM)
 
