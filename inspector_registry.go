@@ -139,6 +139,7 @@ func inferInspectorName(toolName string) string {
 		{"get_migration", "migration"},
 		{"get_config", "config"},
 		{"get_alloc_profile", "alloc"},
+		{"get_runtime_metrics", "runtime"},
 		{"get_feature", "featureflag"},
 		{"test_endpoint", "endpoint_test"},
 		{"get_endpoint", "endpoint_test"},

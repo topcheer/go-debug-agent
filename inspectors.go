@@ -56,6 +56,7 @@ func initInspectors() {
 	registerCorsInspector()
 	registerUnifiedRoutesInspector()
 
-	// M8 step 3: get_alloc_profile
+	// M8 step 3: get_alloc_profile, get_runtime_metrics
 	registerAllocProfileInspector()
+	registerRuntimeMetricsInspector()
 }
