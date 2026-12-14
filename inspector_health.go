@@ -3,6 +3,8 @@ package debugagent
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -89,7 +91,7 @@ func registerHealthInspector() {
 		}, nil
 	})
 
-	RegisterToolWithContext("get_health_detail", "Deep dive into a specific health check component with full details", map[string]ToolParam{
+	RegisterToolWithContext("get_health_detail", "Run one registered health check: status (UP/DOWN/DEGRADED), latency_ms, details and the time it ran.", map[string]ToolParam{
 		"component_name": {Type: "string", Description: "Name of the health check component to inspect", Required: true},
 	}, func(ctx context.Context, args map[string]any) (any, error) {
 		componentName, _ := args["component_name"].(string)
@@ -104,17 +106,41 @@ func registerHealthInspector() {
 			for name := range snap {
 				available = append(available, name)
 			}
+			sort.Strings(available)
 			return map[string]any{
-				"error":     "Health check component not found: " + componentName,
-				"available": available,
+				"error":      "Health check component not found: " + componentName,
+				"available":  available,
+				"name":       nil,
+				"status":     nil,
+				"latency_ms": nil,
+				"details":    nil,
+				"timestamp":  nil,
 			}, nil
 		}
 
+		start := time.Now()
 		status, details := executeHealthCheck(ctx, hc)
+		latency := time.Since(start)
+
+		// The contract's status is UP, DOWN or DEGRADED; any other text the
+		// check returned (UNKNOWN, a number, prose) stays under go.raw_status.
+		var commonStatus any
+		var rawStatus any
+		switch strings.ToUpper(strings.TrimSpace(status)) {
+		case "UP", "DOWN", "DEGRADED":
+			commonStatus = strings.ToUpper(strings.TrimSpace(status))
+		default:
+			rawStatus = status
+		}
 		result := map[string]any{
-			"name":    componentName,
-			"status":  status,
-			"details": details,
+			"name":       componentName,
+			"status":     commonStatus,
+			"details":    details,
+			"latency_ms": float64(latency.Microseconds()) / 1000,
+			"available":  nil,
+			"error":      nil,
+			"timestamp":  time.Now().Format(time.RFC3339),
+			"go":         map[string]any{"raw_status": rawStatus},
 		}
 		return result, nil
 	})
