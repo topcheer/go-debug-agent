@@ -138,6 +138,7 @@ func inferInspectorName(toolName string) string {
 		{"get_mutex_cont", "locks"},
 		{"get_migration", "migration"},
 		{"get_config", "config"},
+		{"get_alloc_profile", "alloc"},
 		{"get_feature", "featureflag"},
 		{"test_endpoint", "endpoint_test"},
 		{"get_endpoint", "endpoint_test"},
