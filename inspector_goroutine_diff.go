@@ -43,8 +43,9 @@ var (
 // goroutineHeaderRe parses "12 [sync.Mutex.Lock, 2 minutes]:" or "12 [runnable]:".
 var goroutineHeaderRe = regexp.MustCompile(`^(\d+)\s+(?:\[([^\]]*)\])?:`)
 
-// goroutineWaitRe parses the wait duration inside the state bracket.
-var goroutineWaitRe = regexp.MustCompile(`^\s*(.*?),\s*([0-9]+(?:\.[0-9]+)?(?:ms|µs|s|m|h)(?:[0-9]+(?:\.[0-9]+)?(?:ms|µs|s|m|h))*)\s*$`)
+// goroutineWaitRe parses the wait duration inside the state bracket ("[chan
+// receive, 2 minutes]", "[sleep, 1.5 seconds]", "[IO wait, 3 hours]").
+var goroutineWaitRe = regexp.MustCompile(`^\s*(.*?),\s*([0-9]+(?:\.[0-9]+)?\s*(?:nanoseconds?|ns|microseconds?|µs|us|milliseconds?|ms|seconds?|s|minutes?|m|hours?|h))\s*$`)
 
 // goroutineFileLineRe matches the "/path/file.go:123 +0x1a" line under a frame.
 var goroutineFileLineRe = regexp.MustCompile(`^(.+\.go):(\d+)(?:\s+\+0x[0-9a-f]+)?$`)
@@ -67,13 +68,32 @@ func isBlockedGoroutineState(state string) bool {
 
 // parseGoroutineWait turns "2 minutes", "1.5 seconds", "3 hours" into ms.
 func parseGoroutineWait(s string) *float64 {
-	d, err := time.ParseDuration(s)
+	units := map[string]string{
+		"nanosecond": "ns", "nanoseconds": "ns",
+		"microsecond": "us", "microseconds": "us",
+		"millisecond": "ms", "milliseconds": "ms",
+		"second": "s", "seconds": "s",
+		"minute": "m", "minutes": "m",
+		"hour": "h", "hours": "h",
+	}
+	normalized := goroutineWaitWordRe.ReplaceAllStringFunc(s, func(w string) string {
+		if u, ok := units[strings.ToLower(w)]; ok {
+			return u
+		}
+		return w
+	})
+	normalized = strings.ReplaceAll(normalized, "µs", "us")
+	normalized = strings.Join(strings.Fields(normalized), "")
+	d, err := time.ParseDuration(normalized)
 	if err != nil {
 		return nil
 	}
 	ms := float64(d.Microseconds()) / 1000
 	return &ms
 }
+
+// goroutineWaitWordRe matches a duration written in words.
+var goroutineWaitWordRe = regexp.MustCompile(`(?i)\b(nanoseconds?|microseconds?|milliseconds?|seconds?|minutes?|hours?)\b`)
 
 // captureGoroutineSnapshot takes one snapshot of all goroutines, capped.
 func captureGoroutineSnapshot() *goroutineSnapshot {
@@ -135,10 +155,11 @@ func parseGoroutineBlock(block string) *goroutineEntry {
 		if strings.HasPrefix(l, "created by") {
 			break
 		}
-		fn := l
-		if idx := strings.Index(fn, "("); idx > 0 {
-			fn = fn[:idx]
+		// The file:line line under a frame is not a frame.
+		if goroutineFileLineRe.MatchString(l) {
+			continue
 		}
+		fn := trimFrameArgs(l)
 		if fn == "" {
 			continue
 		}
@@ -156,6 +177,32 @@ func parseGoroutineBlock(block string) *goroutineEntry {
 	e.signature = strings.Join(frames, ";")
 	e.blocked = isBlockedGoroutineState(e.state)
 	return e
+}
+
+// trimFrameArgs removes the balanced argument list at the end of a frame line,
+// so "net.(*netFD).accept(0x1, 0x2)" gives "net.(*netFD).accept" and a pointer
+// receiver's parentheses stay part of the name. A line without an argument
+// list is returned as it is.
+func trimFrameArgs(l string) string {
+	if !strings.HasSuffix(l, ")") {
+		return l
+	}
+	depth := 0
+	for i := len(l) - 1; i >= 0; i-- {
+		switch l[i] {
+		case ')':
+			depth++
+		case '(':
+			depth--
+			if depth == 0 {
+				if i == 0 {
+					return l
+				}
+				return strings.TrimSpace(l[:i])
+			}
+		}
+	}
+	return l
 }
 
 func registerGoroutineDiffInspector() {

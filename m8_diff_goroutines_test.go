@@ -86,6 +86,47 @@ func grepBlockedGoroutine(state string) int {
 	return n
 }
 
+func TestM8DiffGoroutines_ParsesFramesAndState(t *testing.T) {
+	block := strings.Join([]string{
+		"37 [sync.Mutex.Lock, 2 minutes]:",
+		"net.(*netFD).accept(0x5c83d1452000)",
+		"\t/opt/go/src/net/net.go:123 +0x2c",
+		"net/http.(*conn).serve({0x7bb0f88c090, 0x102d43d50})",
+		"\t/opt/go/src/net/http/server.go:2000 +0x8b4",
+		"internal/poll.(*pollDesc).waitRead(...)",
+		"\t/opt/go/src/internal/poll/fd_poll_runtime.go:89",
+		"testing.runTests({0x103, {0x5c8, 0x2}, 0x1(0x2)})",
+		"\t/opt/go/src/testing/testing.go:2742 +0x400",
+		"created by net/http.(*Server).Serve in goroutine 1",
+	}, "\n")
+	e := parseGoroutineBlock(block)
+	if e == nil {
+		t.Fatal("block not parsed")
+	}
+	if e.goroutineID != 37 || e.state != "sync.Mutex.Lock" {
+		t.Errorf("id/state = %d/%q", e.goroutineID, e.state)
+	}
+	if e.waitMS == nil || *e.waitMS != 120000 {
+		t.Errorf("wait_ms = %v, want 120000 (2 minutes)", e.waitMS)
+	}
+	if !e.blocked {
+		t.Errorf("blocked = false, want true for a mutex wait")
+	}
+	wantTop := "net.(*netFD).accept (/opt/go/src/net/net.go:123)"
+	if e.topFrame != wantTop {
+		t.Errorf("top_frame = %q, want %q", e.topFrame, wantTop)
+	}
+	wantSig := "net.(*netFD).accept;net/http.(*conn).serve;internal/poll.(*pollDesc).waitRead;testing.runTests"
+	if e.signature != wantSig {
+		t.Errorf("signature = %q, want %q", e.signature, wantSig)
+	}
+	for _, bad := range []string{" +0x", ".;", "/opt/go"} {
+		if strings.Contains(e.signature, bad) {
+			t.Errorf("signature contains %q: %q", bad, e.signature)
+		}
+	}
+}
+
 func TestM8DiffGoroutines_FirstCallEstablishesBaseline(t *testing.T) {
 	initInspectors()
 	resetGoroutineDiff(t)
@@ -147,6 +188,17 @@ func TestM8DiffGoroutines_NewFinishedAndStillBlocked(t *testing.T) {
 		}
 		if ms, ok := e["blocked_ms"].(float64); !ok || ms < 40 {
 			t.Errorf("blocked_ms = %v, want the time since the baseline (>= 40 ms)", e["blocked_ms"])
+		}
+		sig, _ := e["signature"].(string)
+		for _, bad := range []string{" +0x", ".;", ".go:"} {
+			if strings.Contains(sig, bad) {
+				t.Errorf("signature %q contains %q (a file:line line or a cut function name)", sig, bad)
+			}
+		}
+		for _, fn := range strings.Split(sig, ";") {
+			if strings.HasSuffix(fn, ".") {
+				t.Errorf("signature %q has a function name cut at a pointer receiver: %q", sig, fn)
+			}
 		}
 		if st, _ := e["state"].(string); strings.Contains(st, "Mutex.Lock") {
 			sawLong = true
