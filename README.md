@@ -233,7 +233,7 @@ defer end(status) // status = the response code you are about to write
 |------|-------------|
 | `get_block_profile` | Goroutine blocking profile from pprof: where goroutines block on channels, mutexes and WaitGroups |
 | `get_lock_contention` | Mutex/RWMutex contention stats from pprof mutex profile |
-| `detect_deadlock` | Analyze all goroutines for deadlock patterns (circular wait) |
+| `detect_deadlock` | Heuristic deadlock analysis from goroutine stacks: detection, deadlock_detected, waiting_threads, cycle_count, risk_level, recommendation (plus Go's blocked_on_* and findings) |
 | `get_mutex_holders` | List which goroutines hold which registered mutexes |
 
 | `get_mutex_profile` | Get mutex contention profile (rate, sample count, top stack frames). Use runtime.SetMutexProfileRate to enable. |

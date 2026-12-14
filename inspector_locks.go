@@ -3,8 +3,10 @@ package debugagent
 import (
 	"bytes"
 	"reflect"
+	"regexp"
 	"runtime"
 	"runtime/pprof"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -132,6 +134,27 @@ func registerLocksInspector() {
 		raw := captureAllGoroutineStacks()
 		patterns := detectDeadlockPatterns(raw)
 
+		// Common keys of the M8 contract. Go reads goroutine stacks as text:
+		// it can see which goroutines wait on a mutex, not who holds it, so
+		// no cycle can be proven (deadlock_detected stays false, cycle_count
+		// 0) and the heuristic's verdict is risk_level.
+		waiting := make([]map[string]any, 0, len(patterns.flaggedGoroutines))
+		for _, g := range patterns.flaggedGoroutines {
+			id, _ := g["goroutine_id"].(string)
+			var threadID any
+			if n, err := strconv.Atoi(id); err == nil {
+				threadID = n
+			}
+			snippet, _ := g["stack_snippet"].(string)
+			waiting = append(waiting, map[string]any{
+				"thread_id":       threadID,
+				"thread_name":     "goroutine " + id,
+				"waiting_on_lock": mutexWaitTarget(snippet),
+				"lock_owner":      nil, // not visible from stacks
+				"wait_ms":         nil, // not tracked by the runtime
+			})
+		}
+
 		result := map[string]any{
 			"total_goroutines":     runtime.NumGoroutine(),
 			"blocked_on_mutex":     patterns.blockedOnMutex,
@@ -141,6 +164,13 @@ func registerLocksInspector() {
 			"risk_level":           patterns.riskLevel,
 			"findings":             patterns.findings,
 			"flagged_goroutines":   patterns.flaggedGoroutines,
+			"deadlock_detected":    false,
+			"detection":            "heuristic",
+			"blocked_thread_count": nil,
+			"deadlocked_threads":   []map[string]any{},
+			"waiting_threads":      waiting,
+			"cycle_count":          0,
+			"recommendation":       deadlockRecommendation(patterns),
 		}
 
 		return result, nil
@@ -350,12 +380,14 @@ func detectDeadlockPatterns(raw string) *deadlockAnalysis {
 		}
 	}
 
-	// Determine risk level
+	// Determine risk level (the contract's enumeration: none, low, elevated, high)
 	mutexBlocked := result.blockedOnMutex
 	if mutexBlocked >= 3 {
 		result.riskLevel = "high"
 	} else if mutexBlocked >= 1 {
-		result.riskLevel = "medium"
+		result.riskLevel = "elevated"
+	} else if result.semacquireCount > 0 || result.blockedOnWaitGroup > 0 {
+		result.riskLevel = "low"
 	}
 
 	// Check for circular wait pattern: multiple goroutines blocked on mutexes
@@ -392,6 +424,34 @@ func detectDeadlockPatterns(raw string) *deadlockAnalysis {
 	}
 
 	return result
+}
+
+// mutexWaitTarget names what a blocked goroutine waits on from its stack
+// snippet: the mutex address when the runtime prints it, else the frame.
+var mutexWaitFrameRe = regexp.MustCompile(`sync\.\(\*(?:RW)?Mutex\)\.\w+(?:\((0x[0-9a-fA-F]+)\))?`)
+
+func mutexWaitTarget(snippet string) any {
+	m := mutexWaitFrameRe.FindStringSubmatch(snippet)
+	if len(m) < 2 {
+		return nil
+	}
+	if m[1] != "" {
+		return m[1]
+	}
+	return m[0]
+}
+
+// deadlockRecommendation is one sentence for the model, from the heuristic.
+func deadlockRecommendation(a *deadlockAnalysis) string {
+	switch a.riskLevel {
+	case "high":
+		return fmtSprintf("%d goroutines are blocked on mutexes; read flagged_goroutines[].stack_snippet to see which lock each one waits for and who might hold it.", a.blockedOnMutex)
+	case "elevated":
+		return "A goroutine is blocked on a mutex; check flagged_goroutines[].stack_snippet and get_mutex_holders for the registered locks."
+	case "low":
+		return "Goroutines are parked on semaphores or wait groups without a lock cycle; inspect them if progress stalls."
+	}
+	return "No goroutine is blocked on a lock; nothing to do."
 }
 
 // isMutexLocked checks if a mutex is currently held using reflection.
