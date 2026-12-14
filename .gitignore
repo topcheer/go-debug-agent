@@ -11,4 +11,5 @@
 __pycache__/
 demo-recordings/
 node_modules/
+page-tests/page.html
 vendor/

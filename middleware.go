@@ -5,12 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
+
+// sseHeartbeatInterval controls how often /api/chat emits an SSE comment
+// heartbeat (": ping\n\n") while generating (C1.5). Package-level variable so
+// tests can override it without changing production defaults.
+var sseHeartbeatInterval = 15 * time.Second
 
 // Middleware returns an http.Handler that serves the debug agent UI and API.
 //
@@ -80,15 +86,47 @@ func Middleware(config *AgentConfig) http.Handler {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
+		w.WriteHeader(http.StatusOK)
 
 		flusher, _ := w.(http.Flusher)
-		cb := &sseCallback{w: w, flusher: flusher}
-
-		engine.Chat(body.Message, sessionID, cb)
-
-		if flusher != nil {
+		rc := http.NewResponseController(w)
+		if err := rc.Flush(); err != nil && errors.Is(err, http.ErrNotSupported) && flusher != nil {
 			flusher.Flush()
 		}
+
+		cancelled := newCancelFlag(r.Context())
+		cb := &sseCallback{w: w, flusher: flusher, rc: rc, cancelled: cancelled}
+
+		stopHeartbeat := make(chan struct{})
+		var heartbeatWG sync.WaitGroup
+		if interval := sseHeartbeatInterval; interval > 0 {
+			heartbeatWG.Add(1)
+			go func() {
+				defer heartbeatWG.Done()
+				ticker := time.NewTicker(interval)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-stopHeartbeat:
+						return
+					case <-r.Context().Done():
+						cancelled.Cancel()
+						return
+					case <-ticker.C:
+						cb.writePing()
+						if cancelled.IsCancelled() {
+							return
+						}
+					}
+				}
+			}()
+		}
+
+		engine.chatWithCancel(body.Message, sessionID, cb, cancelled)
+
+		close(stopHeartbeat)
+		heartbeatWG.Wait()
+		cb.close()
 	})
 
 	// Clear conversation
@@ -252,15 +290,45 @@ func (l *rateLimiter) allow(ip string) bool {
 
 // sseCallback implements ChatCallback for SSE streaming.
 type sseCallback struct {
-	w       http.ResponseWriter
-	flusher http.Flusher
+	mu        sync.Mutex
+	w         http.ResponseWriter
+	flusher   http.Flusher
+	rc        *http.ResponseController
+	cancelled *cancelFlag
+	closed    bool
+}
+
+func (c *sseCallback) writeRaw(payload string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.cancelled.IsCancelled() {
+		return
+	}
+	if _, err := io.WriteString(c.w, payload); err != nil {
+		c.cancelled.Cancel()
+		return
+	}
+	if c.rc != nil {
+		if err := c.rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			c.cancelled.Cancel()
+		}
+	} else if c.flusher != nil {
+		c.flusher.Flush()
+	}
 }
 
 func (c *sseCallback) write(event string, data string) {
-	fmt.Fprintf(c.w, "event: %s\ndata: %s\n\n", event, data)
-	if c.flusher != nil {
-		c.flusher.Flush()
-	}
+	c.writeRaw(fmt.Sprintf("event: %s\ndata: %s\n\n", event, data))
+}
+
+func (c *sseCallback) writePing() {
+	c.writeRaw(": ping\n\n")
+}
+
+func (c *sseCallback) close() {
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
 }
 
 func (c *sseCallback) OnContent(chunk string) {

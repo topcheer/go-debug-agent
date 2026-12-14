@@ -1,12 +1,48 @@
 package debugagent
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+// cancelFlag tracks per-request cancellation from either the HTTP request's
+// Context or a failed SSE write (including heartbeat writes). A nil cancelFlag
+// is never cancelled, so library callers using Chat() see no behavioral change.
+type cancelFlag struct {
+	ctx     context.Context
+	tripped atomic.Bool
+}
+
+func newCancelFlag(ctx context.Context) *cancelFlag {
+	return &cancelFlag{ctx: ctx}
+}
+
+func (f *cancelFlag) Cancel() {
+	if f != nil {
+		f.tripped.Store(true)
+	}
+}
+
+func (f *cancelFlag) IsCancelled() bool {
+	if f == nil {
+		return false
+	}
+	if f.tripped.Load() {
+		return true
+	}
+	if f.ctx != nil && f.ctx.Err() != nil {
+		f.tripped.Store(true)
+		return true
+	}
+	return false
+}
+
+const cancelledToolResult = `{"error": "cancelled by user"}`
 
 // DebugEngine orchestrates the LLM ↔ Tool reasoning loop.
 type DebugEngine struct {
@@ -122,19 +158,34 @@ func (e *DebugEngine) evictOverflowSessions() {
 
 // Chat processes a user message with streaming via the callback.
 func (e *DebugEngine) Chat(userMessage string, sessionID string, cb ChatCallback) {
+	e.chatWithCancel(userMessage, sessionID, cb, nil)
+}
+
+// chatWithCancel processes a user message with cooperative per-request
+// cancellation checkpoints (C1.4, C1.6, C1.7). Passing a nil cancelFlag
+// behaves identically to Chat.
+func (e *DebugEngine) chatWithCancel(userMessage string, sessionID string, cb ChatCallback, cancelled *cancelFlag) {
 	session := e.getOrCreateSession(sessionID)
+	session.turnMu.Lock()
+	defer session.turnMu.Unlock()
+	if cancelled.IsCancelled() {
+		return
+	}
 	session.AddMessage(chatMessage{Role: "user", Content: userMessage})
-	e.runToolLoop(session, cb)
+	e.runToolLoop(session, cb, cancelled)
 }
 
 // ClearSession clears a session's history.
 func (e *DebugEngine) ClearSession(sessionID string) {
-	if session, ok := e.sessions.Load(sessionID); ok {
-		session.(*ChatSession).Clear()
+	if val, ok := e.sessions.Load(sessionID); ok {
+		s := val.(*ChatSession)
+		s.turnMu.Lock()
+		s.Clear()
+		s.turnMu.Unlock()
 	}
 }
 
-func (e *DebugEngine) runToolLoop(session *ChatSession, cb ChatCallback) {
+func (e *DebugEngine) runToolLoop(session *ChatSession, cb ChatCallback, cancelled *cancelFlag) {
 	maxRounds := e.config.LLM.MaxToolRounds
 	emptyRetried := false // guard against infinite empty-response loop
 	systemPrompt := e.systemPrompt
@@ -144,6 +195,11 @@ func (e *DebugEngine) runToolLoop(session *ChatSession, cb ChatCallback) {
 	tools := AllSchemas()
 
 	for round := 0; round < maxRounds; round++ {
+		// Checkpoint 1: before each model call (C1.6).
+		if cancelled.IsCancelled() {
+			return
+		}
+
 		// Context compression check
 		if round > 0 && e.contextCompressor.NeedsCompression(session.GetCurrentContextTokens()) {
 			result := e.contextCompressor.Compress(session)
@@ -151,6 +207,9 @@ func (e *DebugEngine) runToolLoop(session *ChatSession, cb ChatCallback) {
 				cb.OnContent(fmt.Sprintf("\n\n> [Context auto-compressed: %d → ~%d tokens (%s)]\n\n",
 					result.OriginalTokens, result.CompressedTokens, result.Strategy))
 				cb.OnContextCompressed(result.OriginalTokens, result.CompressedTokens, result.RemovedRounds)
+			}
+			if cancelled.IsCancelled() {
+				return
 			}
 		}
 
@@ -199,6 +258,12 @@ func (e *DebugEngine) runToolLoop(session *ChatSession, cb ChatCallback) {
 		}
 
 		if len(toolCallHolder) == 0 {
+			if cancelled.IsCancelled() {
+				if contentBuilder != "" {
+					session.AddMessage(chatMessage{Role: "assistant", Content: contentBuilder})
+				}
+				return
+			}
 			// If LLM returned empty content after tool calls, prompt it to summarize once
 			if contentBuilder == "" && !emptyRetried && round > 0 {
 				emptyRetried = true
@@ -226,7 +291,14 @@ func (e *DebugEngine) runToolLoop(session *ChatSession, cb ChatCallback) {
 		assistantMsg := chatMessage{Role: "assistant", Content: contentBuilder, ToolCalls: toolCallHolder}
 		session.AddMessage(assistantMsg)
 
-		e.executeToolCalls(session, toolCallHolder, cb)
+		if e.executeToolCalls(session, toolCallHolder, cb, cancelled) {
+			return
+		}
+	}
+
+	// Checkpoint 3: before the final summary (C1.6, C1.7).
+	if cancelled.IsCancelled() {
+		return
 	}
 
 	// Max rounds — force final summary
@@ -258,7 +330,9 @@ func (e *DebugEngine) runToolLoop(session *ChatSession, cb ChatCallback) {
 	}
 	e.llm.ChatStream(finalMessages, []map[string]any{}, "none", handler)
 	wg.Wait()
-	cb.OnComplete()
+	if !cancelled.IsCancelled() {
+		cb.OnComplete()
+	}
 }
 
 const maxConcurrentReadOnlyTools = 4
@@ -271,10 +345,39 @@ type parsedToolCall struct {
 
 // formatEngineToolResult lives in tool_result_format.go (M6 budgeted trimming).
 
+func appendCancelledToolResults(session *ChatSession, remaining []parsedToolCall) {
+	for _, p := range remaining {
+		session.AddMessage(chatMessage{
+			Role:       "tool",
+			ToolCallID: p.tc.ID,
+			Content:    cancelledToolResult,
+		})
+	}
+}
+
+// executeSingleToolCall runs one tool call synchronously, returning true if the
+// request was cancelled before execution (caller must fill remaining calls
+// starting at p) or after execution (caller must fill calls after p).
+func (e *DebugEngine) executeSingleToolCall(session *ChatSession, p parsedToolCall, cb ChatCallback, cancelled *cancelFlag) (executed bool, stopped bool) {
+	cb.OnToolStart(p.tc.Function.Name, p.tc.Function.Arguments)
+	if cancelled.IsCancelled() {
+		return false, true
+	}
+	resStr := formatEngineToolResult(ExecuteTool(p.tc.Function.Name, p.args))
+	if !cancelled.IsCancelled() {
+		cb.OnToolResult(p.tc.Function.Name, resStr)
+	}
+	session.AddMessage(chatMessage{Role: "tool", ToolCallID: p.tc.ID, Content: resStr})
+	// Checkpoint 2: after each tool call ends (C1.6).
+	return true, cancelled.IsCancelled()
+}
+
 // executeToolCalls runs contiguous read-only tool calls concurrently (up to
 // maxConcurrentReadOnlyTools) and mutating calls serially, always emitting
 // callbacks and appending tool results to the session in exact call order.
-func (e *DebugEngine) executeToolCalls(session *ChatSession, calls []toolCall, cb ChatCallback) {
+// It returns true if cancelled at a checkpoint; any unexecuted tool calls get
+// cancelledToolResult appended so history stays paired (C1.6, C1.7).
+func (e *DebugEngine) executeToolCalls(session *ChatSession, calls []toolCall, cb ChatCallback, cancelled *cancelFlag) bool {
 	parsed := make([]parsedToolCall, len(calls))
 	for i, tc := range calls {
 		args := map[string]any{}
@@ -289,45 +392,57 @@ func (e *DebugEngine) executeToolCalls(session *ChatSession, calls []toolCall, c
 	}
 
 	for i := 0; i < len(parsed); {
-		if parsed[i].mutating {
-			p := parsed[i]
-			cb.OnToolStart(p.tc.Function.Name, p.tc.Function.Arguments)
-			resStr := formatEngineToolResult(ExecuteTool(p.tc.Function.Name, p.args))
-			cb.OnToolResult(p.tc.Function.Name, resStr)
-			session.AddMessage(chatMessage{Role: "tool", ToolCallID: p.tc.ID, Content: resStr})
-			i++
-			continue
+		if cancelled.IsCancelled() {
+			appendCancelledToolResults(session, parsed[i:])
+			return true
 		}
 
-		// Collect contiguous run of read-only calls.
+		// Collect contiguous run of read-only calls; mutating calls run one at a time.
 		end := i + 1
-		for end < len(parsed) && !parsed[end].mutating {
-			end++
+		if !parsed[i].mutating {
+			for end < len(parsed) && !parsed[end].mutating {
+				end++
+			}
 		}
 		run := parsed[i:end]
 
 		if len(run) == 1 {
-			p := run[0]
-			cb.OnToolStart(p.tc.Function.Name, p.tc.Function.Arguments)
-			resStr := formatEngineToolResult(ExecuteTool(p.tc.Function.Name, p.args))
-			cb.OnToolResult(p.tc.Function.Name, resStr)
-			session.AddMessage(chatMessage{Role: "tool", ToolCallID: p.tc.ID, Content: resStr})
-			i = end
+			ran, stopped := e.executeSingleToolCall(session, run[0], cb, cancelled)
+			if ran {
+				i = end
+			}
+			if stopped {
+				appendCancelledToolResults(session, parsed[i:])
+				return true
+			}
 			continue
 		}
 
-		for _, p := range run {
-			cb.OnToolStart(p.tc.Function.Name, p.tc.Function.Arguments)
-		}
-
 		outputs := make([]string, len(run))
+		executed := make([]bool, len(run))
 		sem := make(chan struct{}, maxConcurrentReadOnlyTools)
 		var wg sync.WaitGroup
 		for idx, p := range run {
+			sem <- struct{}{}
+			if cancelled.IsCancelled() {
+				<-sem
+				for rem := idx; rem < len(run); rem++ {
+					outputs[rem] = cancelledToolResult
+				}
+				break
+			}
+			cb.OnToolStart(p.tc.Function.Name, p.tc.Function.Arguments)
+			if cancelled.IsCancelled() {
+				<-sem
+				for rem := idx; rem < len(run); rem++ {
+					outputs[rem] = cancelledToolResult
+				}
+				break
+			}
+			executed[idx] = true
 			wg.Add(1)
 			go func(slot int, call parsedToolCall) {
 				defer wg.Done()
-				sem <- struct{}{}
 				defer func() { <-sem }()
 				outputs[slot] = formatEngineToolResult(ExecuteTool(call.tc.Function.Name, call.args))
 			}(idx, p)
@@ -335,11 +450,19 @@ func (e *DebugEngine) executeToolCalls(session *ChatSession, calls []toolCall, c
 		wg.Wait()
 
 		for idx, p := range run {
-			cb.OnToolResult(p.tc.Function.Name, outputs[idx])
+			if executed[idx] && !cancelled.IsCancelled() {
+				cb.OnToolResult(p.tc.Function.Name, outputs[idx])
+			}
 			session.AddMessage(chatMessage{Role: "tool", ToolCallID: p.tc.ID, Content: outputs[idx]})
 		}
 		i = end
+		// Checkpoint 2: after tool calls end (C1.6).
+		if cancelled.IsCancelled() {
+			appendCancelledToolResults(session, parsed[i:])
+			return true
+		}
 	}
+	return false
 }
 
 // engineStreamHandler implements StreamHandler for the engine.

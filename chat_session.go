@@ -1,6 +1,7 @@
 package debugagent
 
 import (
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -23,6 +24,10 @@ type ChatSession struct {
 
 	// lastActiveNano mirrors LastActiveAt for lock-free reads (eviction/TTL).
 	lastActiveNano atomic.Int64
+
+	// turnMu serializes engine turns and Clear on the same session so a
+	// follow-up request after a cancelled turn waits for paired history writes.
+	turnMu sync.Mutex
 }
 
 type tokenUsage struct {

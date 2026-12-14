@@ -1,23 +1,20 @@
 package debugagent
 
-import "fmt"
-
-// renderChatPage renders the chat UI HTML with the given base path.
+// renderChatPage renders the chat UI HTML.
+// The basePath parameter is kept for signature compatibility; the page reads
+// its base path directly from window.location.pathname in the browser.
 func renderChatPage(basePath string) string {
-	html := chatHTMLTemplate
-	return fmt.Sprintf(html, basePath)
+	return chatHTMLTemplate
 }
 
 // chatHTMLTemplate is the dark-themed chat UI.
-// All literal % characters are escaped as %% because fmt.Sprintf is used.
-// The single %s is replaced with the base path at runtime.
 // Backtick characters are avoided inside the raw string literal; instead the JS
 // uses String.fromCharCode(96) and new RegExp() to construct backtick-based patterns.
 const chatHTMLTemplate = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>Go Debug Agent</title>
 <style>
   :root {
@@ -59,7 +56,7 @@ const chatHTMLTemplate = `<!DOCTYPE html>
     display: flex; align-items: center; gap: 8px;
   }
   .header-title .dot {
-    width: 8px; height: 8px; border-radius: 50%%;
+    width: 8px; height: 8px; border-radius: 50%;
     background: var(--green); box-shadow: 0 0 6px var(--green);
   }
   .header-info { font-size: 12px; color: var(--text-muted); }
@@ -81,7 +78,7 @@ const chatHTMLTemplate = `<!DOCTYPE html>
   .message.user .message-avatar { background: var(--accent); color: #fff; }
   .message.agent .message-avatar { background: #6e40c9; color: #fff; }
   .message-content {
-    flex: 1; line-height: 1.65; font-size: 14px;
+    flex: 1; min-width: 0; line-height: 1.65; font-size: 14px;
     overflow-wrap: break-word; word-break: break-word;
   }
   .message.agent .message-content {
@@ -99,13 +96,23 @@ const chatHTMLTemplate = `<!DOCTYPE html>
     font-size: 12px; font-family: 'SF Mono', Monaco, monospace;
     border: 1px solid var(--border); background: var(--surface);
     color: var(--text-muted); line-height: 1.4;
+    max-width: 100%;
     animation: fadeIn 0.2s ease;
+  }
+  .tool-badge .tool-name {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    max-width: 180px;
+  }
+  .tool-badge.tool-badge-hidden { display: none; }
+  .tool-badge.tool-badge-more {
+    cursor: pointer; border-style: dashed; color: var(--accent);
+    border-color: var(--accent);
   }
   .tool-badge.pending { border-color: var(--orange); color: var(--orange); }
   .tool-badge.success { border-color: rgba(63,185,80,0.4); color: var(--green); }
   .tool-badge.error { border-color: rgba(248,81,73,0.4); color: var(--red); }
   .tool-badge .dot-icon {
-    width: 7px; height: 7px; border-radius: 50%%; flex-shrink: 0;
+    width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0;
   }
   .tool-badge.pending .dot-icon {
     background: var(--orange);
@@ -114,7 +121,7 @@ const chatHTMLTemplate = `<!DOCTYPE html>
   .tool-badge.success .dot-icon { background: var(--green); }
   .tool-badge.error .dot-icon { background: var(--red); }
   @keyframes spinFade {
-    0%% { opacity: 1; } 50%% { opacity: 0.3; } 100%% { opacity: 1; }
+    0% { opacity: 1; } 50% { opacity: 0.3; } 100% { opacity: 1; }
   }
 
   .message-content > *:first-child { margin-top: 0; }
@@ -154,7 +161,15 @@ const chatHTMLTemplate = `<!DOCTYPE html>
   .md pre code {
     display: block; background: none; padding: 10px 14px;
     font-size: 13px; line-height: 1.5; overflow-x: auto;
+    white-space: pre; -webkit-overflow-scrolling: touch;
   }
+  .md pre code .tok-k { color: #ff7b72; }
+  .md pre code .tok-s { color: #a5d6ff; }
+  .md pre code .tok-n { color: #79c0ff; }
+  .md pre code .tok-c { color: #8b949e; font-style: italic; }
+  .md pre code .tok-t { color: #8b949e; }
+  .md pre code .tok-l { color: #f85149; font-weight: 600; }
+  .md pre code .tok-f { color: #d2a8ff; }
   .md blockquote {
     margin: 8px 0; padding: 6px 14px; border-left: 3px solid var(--accent);
     background: rgba(88,166,255,0.06); color: var(--text-muted);
@@ -162,7 +177,7 @@ const chatHTMLTemplate = `<!DOCTYPE html>
   }
   .md blockquote p { margin: 0; }
   .md table {
-    border-collapse: collapse; width: 100%%; margin: 10px 0;
+    border-collapse: collapse; width: 100%; margin: 10px 0;
     font-size: 13px; display: block; overflow-x: auto;
   }
   .md thead { background: rgba(255,255,255,0.04); }
@@ -178,13 +193,13 @@ const chatHTMLTemplate = `<!DOCTYPE html>
   .typing { display: inline-flex; gap: 4px; padding: 4px 0; }
   .typing span {
     width: 6px; height: 6px; background: var(--text-muted);
-    border-radius: 50%%; animation: bounce 1.4s ease infinite;
+    border-radius: 50%; animation: bounce 1.4s ease infinite;
   }
   .typing span:nth-child(2) { animation-delay: 0.2s; }
   .typing span:nth-child(3) { animation-delay: 0.4s; }
   @keyframes bounce {
-    0%%, 60%%, 100%% { transform: translateY(0); opacity: 0.4; }
-    30%% { transform: translateY(-6px); opacity: 1; }
+    0%, 60%, 100% { transform: translateY(0); opacity: 0.4; }
+    30% { transform: translateY(-6px); opacity: 1; }
   }
 
   .input-area {
@@ -211,6 +226,9 @@ const chatHTMLTemplate = `<!DOCTYPE html>
   }
   .send-btn:hover:not(:disabled) { background: var(--accent-hover); }
   .send-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .send-btn[data-state="generating"] { background: var(--red); }
+  .send-btn[data-state="generating"]:hover:not(:disabled) { background: #da3633; }
+  .send-btn[data-state="stopping"] { background: var(--red); opacity: 0.6; cursor: not-allowed; }
 
   ::-webkit-scrollbar { width: 6px; height: 6px; }
   ::-webkit-scrollbar-track { background: var(--bg); }
@@ -226,6 +244,24 @@ const chatHTMLTemplate = `<!DOCTYPE html>
     max-width: var(--max-width); margin: 0 auto; padding: 8px 12px;
     background: rgba(210, 153, 34, 0.08); border: 1px solid var(--orange);
     border-radius: 6px; font-size: 12px; color: var(--orange); text-align: center;
+  }
+
+  @media (max-width: 640px) {
+    body { height: 100dvh; }
+    .header {
+      padding: 10px 14px;
+      padding-top: calc(10px + env(safe-area-inset-top));
+    }
+    .chat-container { padding: 12px; }
+    .message-avatar { display: none; }
+    .message.agent .message-content { padding: 12px 14px; }
+    .tool-badge .tool-name { max-width: 140px; }
+    .input-area {
+      padding: 10px 12px;
+      padding-bottom: calc(10px + env(safe-area-inset-bottom));
+    }
+    #input { font-size: 16px; }
+    #send { min-width: 44px; min-height: 44px; }
   }
 </style>
 </head>
@@ -252,7 +288,7 @@ const chatHTMLTemplate = `<!DOCTYPE html>
   <div class="input-area">
     <div class="input-wrapper">
       <textarea class="input-field" id="input" placeholder="Describe the issue... (Shift+Enter for newline)" rows="1"></textarea>
-      <button class="send-btn" id="send">Send</button>
+      <button class="send-btn" id="send" data-state="idle">Send</button>
     </div>
   </div>
 
@@ -262,7 +298,7 @@ var BT = String.fromCharCode(96);
 var tripleBT = BT + BT + BT;
 
 const sessionId = 'session-' + Math.random().toString(36).substring(2, 11);
-const BASE_PATH = '%s';
+const BASE_PATH = window.location.pathname.replace(/\/+$/, '');
 
 // When the agent is protected by an API key, open the UI as /agent?api_key=...
 // and every request below carries it as a Bearer header.
@@ -280,9 +316,37 @@ const sendBtn = document.getElementById('send');
 const clearLink = document.getElementById('clear-link');
 
 let isStreaming = false;
+let activeController = null;
 let currentAgentContent = null;
 let renderTimer = null;
 let toolBadgesContainer = null;
+
+// Send button states: idle ("Send"), generating ("Stop", aria-label="Stop generating"),
+// stopping ("Stopping…", disabled).
+function setSendState(state) {
+  sendBtn.dataset.state = state;
+  sendBtn.setAttribute('data-state', state);
+  if (state === 'generating') {
+    sendBtn.disabled = false;
+    sendBtn.textContent = 'Stop';
+    sendBtn.setAttribute('aria-label', 'Stop generating');
+  } else if (state === 'stopping') {
+    sendBtn.disabled = true;
+    sendBtn.textContent = 'Stopping…';
+    sendBtn.setAttribute('aria-label', 'Stop generating');
+  } else {
+    sendBtn.disabled = false;
+    sendBtn.textContent = 'Send';
+    sendBtn.removeAttribute('aria-label');
+  }
+}
+
+function stopGeneration() {
+  if (!isStreaming || !activeController) return;
+  if (sendBtn.dataset.state === 'stopping') return;
+  setSendState('stopping');
+  activeController.abort();
+}
 
 input.addEventListener('input', () => {
   input.style.height = 'auto';
@@ -290,8 +354,21 @@ input.addEventListener('input', () => {
 });
 input.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+  else if (e.key === 'Escape' && isStreaming) { e.preventDefault(); stopGeneration(); }
 });
-sendBtn.addEventListener('click', sendMessage);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && isStreaming) { e.preventDefault(); stopGeneration(); }
+});
+sendBtn.addEventListener('click', () => {
+  if (isStreaming) { stopGeneration(); }
+  else { sendMessage(); }
+});
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', autoScroll);
+}
+window.addEventListener('resize', () => {
+  if (toolBadgesContainer) updateToolBadgesCollapse(toolBadgesContainer);
+});
 clearLink.addEventListener('click', (e) => {
   e.preventDefault();
   if (confirm('Clear conversation history?')) {
@@ -315,7 +392,7 @@ function escapeHtml(text) {
   return div.innerHTML;
 }
 
-function renderMarkdown(text) {
+function renderMarkdown(text, doHighlight) {
   if (!text) return '';
   const codeBlocks = [];
   var reCodeBlock = new RegExp(tripleBT + '(\\w*)\\n([\\s\\S]*?)' + tripleBT, 'g');
@@ -359,7 +436,7 @@ function renderMarkdown(text) {
   let html = result.join('\n');
   html = html.replace(/\x00CODEBLOCK(\d+)\x00/g, (m, idx) => {
     const block = codeBlocks[parseInt(idx)];
-    return wrapCodeBlock(block.lang, block.code);
+    return wrapCodeBlock(block.lang, block.code, doHighlight);
   });
   return html;
 }
@@ -380,11 +457,72 @@ function renderTable(rows) {
   return html;
 }
 
-function wrapCodeBlock(lang, code) {
+function highlight(code, lang) {
+  if (!code) return '';
+  const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  if (code.length > 20000) return esc(code);
+  const span = (cls, s) => '<span class="' + cls + '">' + esc(s) + '</span>';
+  const tokenize = (src, re, classify) => {
+    let out = '';
+    let last = 0;
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(src)) !== null) {
+      if (m.index > last) out += esc(src.slice(last, m.index));
+      const cls = classify(m);
+      out += cls ? span(cls, m[0]) : esc(m[0]);
+      last = m.index + m[0].length;
+      if (m[0].length === 0) re.lastIndex++;
+    }
+    if (last < src.length) out += esc(src.slice(last));
+    return out;
+  };
+  const l = (lang || '').toLowerCase();
+  if (l === 'json') {
+    const re = /("(?:\\.|[^"\\])*")(?=\s*:)|("(?:\\.|[^"\\])*")|\b(true|false|null)\b|((?<!\w)-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?(?!\w))/g;
+    return tokenize(code, re, (m) => {
+      if (m[1] !== undefined) return 'tok-k';
+      if (m[2] !== undefined) return 'tok-s';
+      if (m[3] !== undefined) return 'tok-k';
+      if (m[4] !== undefined) return 'tok-n';
+      return null;
+    });
+  }
+  if (l === 'sql') {
+    const re = /(--[^\n]*|\/\*[\s\S]*?\*\/)|('(?:''|[^'])*')|\b(SELECT|FROM|WHERE|JOIN|INNER|LEFT|RIGHT|OUTER|FULL|CROSS|ON|AS|AND|OR|NOT|IN|IS|NULL|LIKE|ILIKE|BETWEEN|EXISTS|CASE|WHEN|THEN|ELSE|END|GROUP|BY|ORDER|ASC|DESC|HAVING|LIMIT|OFFSET|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|ALTER|DROP|TABLE|INDEX|VIEW|DISTINCT|UNION|ALL|WITH|RETURNING|EXPLAIN|ANALYZE|BEGIN|COMMIT|ROLLBACK|COUNT|SUM|AVG|MIN|MAX|TRUE|FALSE)\b|\b(\d+(?:\.\d+)?)\b/gi;
+    return tokenize(code, re, (m) => {
+      if (m[1] !== undefined) return 'tok-c';
+      if (m[2] !== undefined) return 'tok-s';
+      if (m[3] !== undefined) return 'tok-k';
+      if (m[4] !== undefined) return 'tok-n';
+      return null;
+    });
+  }
+  if (l === 'bash' || l === 'sh') {
+    const re = /((?:^|(?<=[\s;|&(]))#[^\n]*)|("(?:\\.|[^"\\])*"|'[^']*')|\b(if|then|else|elif|fi|for|in|do|done|while|until|case|esac|function|return|local|export|unset|readonly|exit|break|continue|shift|set|trap|eval|exec|source|true|false)\b|((?<!\w)\d+(?:\.\d+)?(?!\w))/gm;
+    return tokenize(code, re, (m) => {
+      if (m[1] !== undefined) return 'tok-c';
+      if (m[2] !== undefined) return 'tok-s';
+      if (m[3] !== undefined) return 'tok-k';
+      if (m[4] !== undefined) return 'tok-n';
+      return null;
+    });
+  }
+  const re = /(\b\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\b\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\b)|(\bat\s+[\w.$<>\/]+\([^()\n]*:\d+(?::\d+)?\))|\b(ERROR|WARN)\b/g;
+  return tokenize(code, re, (m) => {
+    if (m[1] !== undefined) return 'tok-t';
+    if (m[2] !== undefined) return 'tok-f';
+    if (m[3] !== undefined) return 'tok-l';
+    return null;
+  });
+}
+
+function wrapCodeBlock(lang, code, doHighlight) {
   const langLabel = lang ? lang.toUpperCase() : 'CODE';
+  const body = (doHighlight && code.length <= 20000) ? highlight(code, lang) : escapeHtml(code);
   return '<pre><div class="code-header"><span>' + escapeHtml(langLabel) + '</span>'
     + '<button class="copy-btn" onclick="copyCode(this)">Copy</button></div>'
-    + '<code>' + escapeHtml(code) + '</code></pre>';
+    + '<code data-lang="' + escapeHtml(lang || '') + '">' + body + '</code></pre>';
 }
 
 function renderInline(text) {
@@ -420,7 +558,7 @@ function addUserMessage(text) {
 function addAgentMessage(text) {
   const div = document.createElement('div');
   div.className = 'message agent';
-  div.innerHTML = '<div class="message-avatar">AI</div><div class="message-content md">' + renderMarkdown(text) + '</div>';
+  div.innerHTML = '<div class="message-avatar">AI</div><div class="message-content md">' + renderMarkdown(text, true) + '</div>';
   chatMessages.appendChild(div);
   autoScroll();
   return div.querySelector('.message-content');
@@ -452,10 +590,13 @@ function appendContentChunk(chunk) {
 
 function finalizeAgentContent() {
   if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
-  if (currentAgentContent && currentAgentContent._rawText) {
-    currentAgentContent.innerHTML = renderMarkdown(currentAgentContent._rawText);
-    autoScroll();
+  if (!currentAgentContent) return;
+  if (currentAgentContent._rawText) {
+    currentAgentContent.innerHTML = renderMarkdown(currentAgentContent._rawText, true);
+  } else if (currentAgentContent.querySelector && currentAgentContent.querySelector('.typing')) {
+    currentAgentContent.innerHTML = '';
   }
+  autoScroll();
 }
 
 function ensureToolBadgesContainer() {
@@ -467,13 +608,63 @@ function ensureToolBadgesContainer() {
   return toolBadgesContainer;
 }
 
+function updateToolBadgesCollapse(container) {
+  if (!container || (container.dataset && container.dataset.expanded === 'true')) return;
+  const existingMore = container.querySelector ? container.querySelector('.tool-badge-more') : null;
+  if (existingMore && existingMore.parentNode) existingMore.parentNode.removeChild(existingMore);
+  const badges = Array.from(container.childNodes || []).filter(el => el.nodeType === 1 && el.classList && el.classList.contains('tool-badge'));
+  for (const b of badges) b.classList.remove('tool-badge-hidden');
+  if (badges.length < 3 || typeof badges[0].offsetTop !== 'number') return;
+
+  const rowTops = [];
+  let firstOverflow = -1;
+  for (let i = 0; i < badges.length; i++) {
+    const top = badges[i].offsetTop;
+    if (rowTops.length === 0 || Math.abs(top - rowTops[rowTops.length - 1]) > 4) {
+      rowTops.push(top);
+    }
+    if (rowTops.length > 2) {
+      firstOverflow = i;
+      break;
+    }
+  }
+  if (firstOverflow < 0) return;
+
+  for (let i = firstOverflow; i < badges.length; i++) {
+    badges[i].classList.add('tool-badge-hidden');
+  }
+  let hiddenCount = badges.length - firstOverflow;
+  const more = document.createElement('button');
+  more.type = 'button';
+  more.className = 'tool-badge tool-badge-more';
+  more.textContent = '+' + hiddenCount;
+  more.setAttribute('aria-label', 'Show ' + hiddenCount + ' more tools');
+  more.addEventListener('click', () => {
+    container.dataset.expanded = 'true';
+    for (const b of badges) b.classList.remove('tool-badge-hidden');
+    if (more.parentNode) more.parentNode.removeChild(more);
+  });
+  container.appendChild(more);
+
+  const row2Top = rowTops[1];
+  while (firstOverflow > 1 && typeof more.offsetTop === 'number' && Math.abs(more.offsetTop - row2Top) > 4) {
+    firstOverflow--;
+    badges[firstOverflow].classList.add('tool-badge-hidden');
+    hiddenCount = badges.length - firstOverflow;
+    more.textContent = '+' + hiddenCount;
+    more.setAttribute('aria-label', 'Show ' + hiddenCount + ' more tools');
+  }
+}
+
 function addToolBadge(toolName) {
   const container = ensureToolBadgesContainer();
   const badge = document.createElement('span');
   badge.className = 'tool-badge pending';
   badge.dataset.tool = toolName;
-  badge.innerHTML = '<span class="dot-icon"></span>' + escapeHtml(toolName);
+  badge.title = toolName;
+  badge.innerHTML = '<span class="dot-icon"></span><span class="tool-name">' + escapeHtml(toolName) + '</span>';
   container.appendChild(badge);
+  updateToolBadgesCollapse(container);
   autoScroll();
   return badge;
 }
@@ -498,7 +689,7 @@ function addError(message) {
 function addSystemNotice(message) {
   const div = document.createElement('div');
   div.className = 'system-notice';
-  div.innerHTML = message;
+  div.textContent = message;
   chatMessages.appendChild(div);
   autoScroll();
 }
@@ -507,9 +698,10 @@ async function sendMessage() {
   const text = input.value.trim();
   if (!text || isStreaming) return;
 
+  const controller = new AbortController();
+  activeController = controller;
   isStreaming = true;
-  sendBtn.disabled = true;
-  sendBtn.textContent = '...';
+  setSendState('generating');
   input.value = '';
   input.style.height = 'auto';
 
@@ -523,7 +715,8 @@ async function sendMessage() {
     const response = await fetch(BASE_PATH + '/api/chat', {
       method: 'POST',
       headers: agentHeaders(),
-      body: JSON.stringify({message: text, sessionId: sessionId})
+      body: JSON.stringify({message: text, sessionId: sessionId}),
+      signal: controller.signal
     });
     if (!response.ok) throw new Error('HTTP ' + response.status);
 
@@ -544,6 +737,9 @@ async function sendMessage() {
 
       for (const line of lines) {
         const trimmed = line.replace(/\r$/, '');
+        if (trimmed.startsWith(':')) {
+          continue;
+        }
         if (trimmed.startsWith('event:')) {
           currentEvent = trimmed.substring(6).trim();
         } else if (trimmed.startsWith('data:')) {
@@ -581,13 +777,21 @@ async function sendMessage() {
       }
     }
     finalizeAgentContent();
+    if (controller.signal.aborted) {
+      addSystemNotice('Stopped');
+    }
   } catch (err) {
-    addError('Connection error: ' + err.message);
-    finalizeAgentContent();
+    if ((err && err.name === 'AbortError') || controller.signal.aborted) {
+      finalizeAgentContent();
+      addSystemNotice('Stopped');
+    } else {
+      addError('Connection error: ' + err.message);
+      finalizeAgentContent();
+    }
   } finally {
+    if (activeController === controller) activeController = null;
     isStreaming = false;
-    sendBtn.disabled = false;
-    sendBtn.textContent = 'Send';
+    setSendState('idle');
     input.focus();
   }
 }
