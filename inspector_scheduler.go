@@ -1,6 +1,7 @@
 package debugagent
 
 import (
+	"sort"
 	"sync"
 	"time"
 )
@@ -17,12 +18,12 @@ type JobRun struct {
 
 // ScheduledJob represents a recurring or cron-based background job.
 type ScheduledJob struct {
-	Name      string   `json:"name"`
-	Schedule  string   `json:"schedule"`
-	NextRun   time.Time `json:"next_run"`
+	Name      string     `json:"name"`
+	Schedule  string     `json:"schedule"`
+	NextRun   time.Time  `json:"next_run"`
 	LastRun   *time.Time `json:"last_run,omitempty"`
-	LastError string   `json:"last_error,omitempty"`
-	History   []JobRun `json:"history"`
+	LastError string     `json:"last_error,omitempty"`
+	History   []JobRun   `json:"history"`
 
 	interval time.Duration
 	ticker   *time.Ticker
@@ -153,12 +154,12 @@ func registerSchedulerInspector() {
 		jobs := make([]map[string]any, 0, len(scheduledJobs))
 		for name, job := range scheduledJobs {
 			entry := map[string]any{
-				"name":      name,
-				"schedule":  job.Schedule,
-				"next_run":  formatTime(job.NextRun),
-				"last_run":  formatTimePtr(job.LastRun),
+				"name":       name,
+				"schedule":   job.Schedule,
+				"next_run":   formatTime(job.NextRun),
+				"last_run":   formatTimePtr(job.LastRun),
 				"last_error": job.LastError,
-				"runs":      len(job.History),
+				"runs":       len(job.History),
 			}
 			jobs = append(jobs, entry)
 		}
@@ -169,15 +170,42 @@ func registerSchedulerInspector() {
 		}, nil
 	})
 
-	RegisterTool("get_job_history", "Get execution history of a specific scheduled job (run time, duration, success/error)", map[string]ToolParam{
-		"job_name": {Type: "string", Description: "Name of the scheduled job", Required: true},
+	RegisterTool("get_job_history", "Runs of scheduled jobs: per job total/successful/failed, avg duration ms, last run, last status and error, and the newest history entries.", map[string]ToolParam{
+		"job_name": {Type: "string", Description: "Only this job (optional; default: every job)", Required: false},
+		"limit":    {Type: "integer", Description: "History entries per job, newest first (default 50, max 500)", Required: false},
 	}, func(args map[string]any) (any, error) {
 		schedulerMu.RLock()
 		defer schedulerMu.RUnlock()
 
 		jobName, _ := args["job_name"].(string)
+		limit := 50
+		if v, ok := args["limit"].(float64); ok && int(v) > 0 {
+			limit = int(v)
+		}
+		if limit > 500 {
+			limit = 500
+		}
+
 		if jobName == "" {
-			return nil, fmtErrorf("job_name is required")
+			names := make([]string, 0, len(scheduledJobs))
+			for name := range scheduledJobs {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			jobs := make([]map[string]any, 0, len(names))
+			for _, name := range names {
+				jobs = append(jobs, jobHistorySummary(scheduledJobs[name], limit))
+			}
+			var message any
+			if len(jobs) == 0 {
+				message = "No scheduled jobs registered. Call debugagent.RegisterScheduledJob(name, schedule) to record runs."
+			}
+			return map[string]any{
+				"job_count": len(jobs),
+				"jobs":      jobs,
+				"available": nil,
+				"message":   message,
+			}, nil
 		}
 
 		job, ok := scheduledJobs[jobName]
@@ -186,18 +214,26 @@ func registerSchedulerInspector() {
 			for name := range scheduledJobs {
 				available = append(available, name)
 			}
+			sort.Strings(available)
 			return map[string]any{
 				"error":     "Scheduled job not found: " + jobName,
 				"available": available,
+				"job_count": 0,
+				"jobs":      []map[string]any{},
+				"message":   "No scheduled job named \"" + jobName + "\" is registered.",
 			}, nil
 		}
 
 		result := map[string]any{
-			"name":          job.Name,
-			"schedule":      job.Schedule,
-			"total_runs":    len(job.History),
-			"last_error":    job.LastError,
-			"history":       job.History,
+			"name":       job.Name,
+			"schedule":   job.Schedule,
+			"total_runs": len(job.History),
+			"last_error": job.LastError,
+			"history":    job.History,
+			"job_count":  1,
+			"jobs":       []map[string]any{jobHistorySummary(job, limit)},
+			"available":  nil,
+			"message":    nil,
 		}
 		if job.LastRun != nil {
 			result["last_run"] = job.LastRun.Format(time.RFC3339)
@@ -216,6 +252,84 @@ func registerSchedulerInspector() {
 
 		return result, nil
 	})
+}
+
+// jobHistorySummary is one job in the shape of the contract's common keys:
+// counts, average duration in ms, last run, last status and error, and the
+// newest history entries (at most limit) with duration_ms and status.
+func jobHistorySummary(job *ScheduledJob, limit int) map[string]any {
+	if job == nil {
+		return map[string]any{"job_name": nil, "history": []map[string]any{}}
+	}
+	successful, failed := 0, 0
+	var totalMS float64
+	for _, run := range job.History {
+		if run.Success {
+			successful++
+		} else {
+			failed++
+		}
+		if d, err := time.ParseDuration(run.Duration); err == nil {
+			totalMS += float64(d) / 1e6
+		}
+	}
+	var avgMS any
+	if n := len(job.History); n > 0 {
+		avgMS = totalMS / float64(n)
+	}
+	var lastRun, lastStatus, lastError any
+	if n := len(job.History); n > 0 {
+		last := job.History[n-1]
+		lastRun = last.Time
+		if last.Success {
+			lastStatus = "success"
+		} else {
+			lastStatus = "failed"
+		}
+		lastError = last.Error
+	} else if job.LastRun != nil {
+		lastRun = job.LastRun.Format(time.RFC3339)
+	}
+	if job.LastError != "" {
+		lastError = job.LastError
+	}
+
+	history := make([]map[string]any, 0)
+	for i := len(job.History) - 1; i >= 0 && len(history) < limit; i-- {
+		run := job.History[i]
+		status := "failed"
+		if run.Success {
+			status = "success"
+		}
+		var durationMS any
+		if d, err := time.ParseDuration(run.Duration); err == nil {
+			durationMS = float64(d) / 1e6
+		}
+		var runErr any
+		if run.Error != "" {
+			runErr = run.Error
+		}
+		history = append(history, map[string]any{
+			"started_at":  run.Time,
+			"duration_ms": durationMS,
+			"status":      status,
+			"error":       runErr,
+		})
+	}
+	if lastRun == nil || lastRun == "" {
+		lastRun = nil
+	}
+	return map[string]any{
+		"job_name":        job.Name,
+		"total_runs":      len(job.History),
+		"successful":      successful,
+		"failed":          failed,
+		"avg_duration_ms": avgMS,
+		"last_run":        lastRun,
+		"last_status":     lastStatus,
+		"last_error":      lastError,
+		"history":         history,
+	}
 }
 
 func formatTime(t time.Time) string {

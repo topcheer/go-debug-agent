@@ -192,7 +192,7 @@ defer end(status) // status = the response code you are about to write
 ### Logging Inspector
 | Tool | Description |
 |------|-------------|
-| `get_log_buffer` | Recent log entries from the built-in ring buffer (filter by level/source) |
+| `get_log_buffer` | Most recent log entries, newest first, filtered by lowest level, source, text and age (default 50, max 200) |
 | `get_log_level` | Current log level for all registered loggers (slog, zap, zerolog) |
 | `set_log_level` | Dynamically set the log level for a registered logger *(mutating: hidden unless `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)* |
 | `register_logger` | Register a logger for runtime inspection *(mutating: hidden unless `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)* |
@@ -335,7 +335,7 @@ sockets by state and flags `CLOSE_WAIT` build-up.
 ### Scheduler Inspector
 | Tool | Description |
 |------|-------------|
-| `get_job_history` | Get execution history of a specific scheduled job (run time, duration, success/error) |
+| `get_job_history` | Runs of scheduled jobs: counts, avg duration, last run/status/error and newest history (`job_name` optional; `limit` default 50) |
 | `get_scheduled_jobs` | List all registered scheduled/cron jobs (name, schedule expression, next run time, last run, last error) |
 
 ### Security Inspector
