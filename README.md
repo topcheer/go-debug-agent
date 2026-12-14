@@ -1,12 +1,12 @@
 # Go Debug Agent
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/topcheer/go-debug-agent.svg)](https://pkg.go.dev/github.com/topcheer/go-debug-agent)
-![Tools](https://img.shields.io/badge/tools-106-blue)
+![Tools](https://img.shields.io/badge/tools-107-blue)
 ![Inspectors](https://img.shields.io/badge/inspectors-37-green)
 ![Go](https://img.shields.io/badge/Go-1.25%2B-00ADD8)
 ![go.mod](https://img.shields.io/badge/go.mod-v1.25.0-informational)
 
-An AI-powered runtime debugging agent that embeds directly into your Go application. Add one import, configure an LLM key, and chat with your live app at `/agent` to inspect goroutines, memory, GC, database connections, Redis, GORM models, Gin routes, pprof profiles, build info, HTTP requests, locks & deadlocks, migrations, config, feature flags, endpoint coverage, connection pools, and more — **106 diagnostic tools across 37 inspectors**.
+An AI-powered runtime debugging agent that embeds directly into your Go application. Add one import, configure an LLM key, and chat with your live app at `/agent` to inspect goroutines, memory, GC, database connections, Redis, GORM models, Gin routes, pprof profiles, build info, HTTP requests, locks & deadlocks, migrations, config, feature flags, endpoint coverage, connection pools, and more — **107 diagnostic tools across 37 inspectors**.
 
 ## Version Support
 
@@ -88,11 +88,11 @@ http://localhost:8080/agent
 - **Context compression** — automatically summarizes old conversation when token limit is approached
 - **Dark-themed chat UI** with full markdown rendering (tables, code blocks with built-in JSON/SQL/shell/log syntax highlighting, lists) and responsive mobile layout (safe areas, keyboard scroll, 44×44 touch targets)
 - **Max tool rounds** (25) with forced final summary when limit is reached
-- **106 diagnostic tools** across **37 inspectors** (102 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
+- **107 diagnostic tools** across **37 inspectors** (103 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
 - **Flight recorder** — process metrics (memory, CPU, GC, requests, errors) sampled every 10 s for the last 2 hours, with trend detection
 - Zero external dependencies (no Datadog, no Grafana, no APM)
 
-## Inspectors & Tools (106)
+## Inspectors & Tools (107)
 
 ### Runtime Inspector
 | Tool | Description |
@@ -114,6 +114,7 @@ http://localhost:8080/agent
 | `get_goroutine_stacks` | Goroutine stack traces grouped by similarity |
 | `get_goroutine_states` | Goroutine state distribution (running, waiting, sleeping) |
 | `get_goroutine_dump` | Full goroutine dump with stack traces |
+| `diff_goroutines` | Goroutines new, finished or still blocked since the previous call (by goroutine number and stack signature); the first call establishes the baseline |
 
 ### Database Inspector
 | Tool | Description |
