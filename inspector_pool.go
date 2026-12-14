@@ -9,7 +9,7 @@ import (
 // ─── DB pool registry ────────────────────────────────────────────────────────
 
 var (
-	registeredDBs     = map[string]*sql.DB{}
+	registeredDBs    = map[string]*sql.DB{}
 	dbPoolRegistryMu sync.RWMutex
 )
 
@@ -94,25 +94,40 @@ func registerPoolInspector() {
 		}, nil
 	})
 
-	RegisterTool("detect_pool_leaks", "Heuristic leak detection for DB connection pools. Checks: connections held > 30s (high wait count), wait count ratio > 50%, idle connections < max for extended period.", map[string]ToolParam{
-		"db_name": {Type: "string", Description: "Name of the registered database to inspect (default: all)", Required: false},
+	RegisterTool("detect_pool_leaks", "Heuristic leak detection for DB connection pools: high wait ratio, saturation, churn. Per pool: leak_detected, risk_level, issues, stats.", map[string]ToolParam{
+		"db_name":           {Type: "string", Description: "Name of the registered database to inspect (default: all)", Required: false},
+		"pool_name":         {Type: "string", Description: "Only this pool (same as db_name; default: all)", Required: false},
+		"threshold_seconds": {Type: "number", Description: "Wait time in seconds before a pool counts as long held (default 30)", Required: false},
 	}, func(args map[string]any) (any, error) {
 		defer func() {
 			if r := recover(); r != nil {
 			}
 		}()
 
+		threshold := 30.0
+		if v, ok := args["threshold_seconds"].(float64); ok && v > 0 {
+			threshold = v
+		}
+
 		dbPoolRegistryMu.RLock()
 		defer dbPoolRegistryMu.RUnlock()
 
 		if len(registeredDBs) == 0 {
 			return map[string]any{
-				"message": "No databases registered. Call debugagent.RegisterDatabase(name, db) to enable pool leak detection.",
-				"count":   0,
+				"message":           "No databases registered. Call debugagent.RegisterDatabase(name, db) to enable pool leak detection.",
+				"count":             0,
+				"overall_risk":      "none",
+				"databases":         []map[string]any{},
+				"leak_detected":     false,
+				"threshold_seconds": threshold,
+				"pools":             []map[string]any{},
 			}, nil
 		}
 
-		targetName, _ := args["db_name"].(string)
+		targetName, _ := args["pool_name"].(string)
+		if targetName == "" {
+			targetName, _ = args["db_name"].(string)
+		}
 		results := make([]map[string]any, 0, len(registeredDBs))
 
 		// Sort names for deterministic output
@@ -148,24 +163,24 @@ func registerPoolInspector() {
 					waitRatio := float64(stats.WaitCount) / float64(totalApprox)
 					if waitRatio > 0.5 {
 						issues = append(issues, map[string]any{
-							"type":        "high_wait_ratio",
-							"severity":    "warning",
-							"detail":      fmtSprintf("Wait ratio %.1f%% (> 50%%) — connections may be held too long", waitRatio*100),
-							"wait_count":  stats.WaitCount,
-							"open_conns":  stats.OpenConnections,
-							"wait_ratio":  fmtSprintf("%.1f%%", waitRatio*100),
+							"type":       "high_wait_ratio",
+							"severity":   "warning",
+							"detail":     fmtSprintf("Wait ratio %.1f%% (> 50%%) — connections may be held too long", waitRatio*100),
+							"wait_count": stats.WaitCount,
+							"open_conns": stats.OpenConnections,
+							"wait_ratio": fmtSprintf("%.1f%%", waitRatio*100),
 						})
 						riskLevel = "elevated"
 					}
 				}
 			}
 
-			// Check 2: Significant wait duration
-			if stats.WaitDuration.Seconds() > 30 {
+			// Check 2: Significant wait duration (the threshold in effect)
+			if stats.WaitDuration.Seconds() > threshold {
 				issues = append(issues, map[string]any{
-					"type":        "long_wait_duration",
-					"severity":    "warning",
-					"detail":      fmtSprintf("Total wait duration %s — connections may be leaking", stats.WaitDuration.String()),
+					"type":          "long_wait_duration",
+					"severity":      "warning",
+					"detail":        fmtSprintf("Total wait duration %s — connections may be leaking", stats.WaitDuration.String()),
 					"wait_duration": stats.WaitDuration.String(),
 				})
 				if riskLevel == "none" {
@@ -176,12 +191,12 @@ func registerPoolInspector() {
 			// Check 3: All connections in use with high wait (saturation)
 			if stats.MaxOpenConnections > 0 && stats.InUse == stats.MaxOpenConnections && stats.WaitCount > 0 {
 				issues = append(issues, map[string]any{
-					"type":        "pool_saturation",
-					"severity":    "critical",
-					"detail":      fmtSprintf("Pool saturated: %d/%d connections in use with %d waits", stats.InUse, stats.MaxOpenConnections, stats.WaitCount),
-					"in_use":      stats.InUse,
-					"max_open":    stats.MaxOpenConnections,
-					"wait_count":  stats.WaitCount,
+					"type":       "pool_saturation",
+					"severity":   "critical",
+					"detail":     fmtSprintf("Pool saturated: %d/%d connections in use with %d waits", stats.InUse, stats.MaxOpenConnections, stats.WaitCount),
+					"in_use":     stats.InUse,
+					"max_open":   stats.MaxOpenConnections,
+					"wait_count": stats.WaitCount,
 				})
 				riskLevel = "high"
 			}
@@ -189,9 +204,9 @@ func registerPoolInspector() {
 			// Check 4: High lifetime closed (connections cycling too fast)
 			if stats.MaxLifetimeClosed > int64(stats.OpenConnections)*10 && stats.OpenConnections > 0 {
 				issues = append(issues, map[string]any{
-					"type":        "high_connection_churn",
-					"severity":    "info",
-					"detail":      fmtSprintf("High connection churn: %d lifetime closed with %d open", stats.MaxLifetimeClosed, stats.OpenConnections),
+					"type":            "high_connection_churn",
+					"severity":        "info",
+					"detail":          fmtSprintf("High connection churn: %d lifetime closed with %d open", stats.MaxLifetimeClosed, stats.OpenConnections),
 					"lifetime_closed": stats.MaxLifetimeClosed,
 				})
 				if riskLevel == "none" {
@@ -220,9 +235,25 @@ func registerPoolInspector() {
 				})
 			}
 
-			entry["risk_level"] = riskLevel
+			for i := range issues {
+				issues[i]["message"] = issues[i]["detail"]
+			}
+
+			risk := riskLevel
+			entry["risk_level"] = risk
+			entry["leak_detected"] = risk == "elevated" || risk == "high"
 			entry["issue_count"] = len(issues)
 			entry["issues"] = issues
+			// database/sql reports no per-connection checkout time, so long-held
+			// connections cannot be listed (the contract's null for Go).
+			entry["long_held_connections"] = nil
+			entry["stats"] = map[string]any{
+				"total":   stats.OpenConnections,
+				"idle":    stats.Idle,
+				"active":  stats.InUse,
+				"waiting": stats.WaitCount,
+				"max":     stats.MaxOpenConnections,
+			}
 			entry["stats_summary"] = map[string]any{
 				"open":            stats.OpenConnections,
 				"in_use":          stats.InUse,
@@ -254,14 +285,19 @@ func registerPoolInspector() {
 		}
 
 		return map[string]any{
-			"count":        len(results),
-			"overall_risk": overallRisk,
-			"databases":    results,
+			"count":             len(results),
+			"overall_risk":      overallRisk,
+			"databases":         results,
+			"leak_detected":     overallRisk == "elevated" || overallRisk == "high",
+			"threshold_seconds": threshold,
+			"pools":             results,
+			"message":           nil,
 		}, nil
 	})
 
-	RegisterTool("get_pool_wait_stats", "Get connection acquire wait statistics: avg wait, P95 wait estimate, max wait, timeout count.", map[string]ToolParam{
-		"db_name": {Type: "string", Description: "Name of the registered database to inspect (default: all)", Required: false},
+	RegisterTool("get_pool_wait_stats", "Connection acquire wait statistics per pool: waits observed, avg, p95 and max (estimated), timeouts, requests waiting now.", map[string]ToolParam{
+		"db_name":   {Type: "string", Description: "Name of the registered database to inspect (default: all)", Required: false},
+		"pool_name": {Type: "string", Description: "Only this pool (same as db_name; default: all)", Required: false},
 	}, func(args map[string]any) (any, error) {
 		defer func() {
 			if r := recover(); r != nil {
@@ -273,12 +309,18 @@ func registerPoolInspector() {
 
 		if len(registeredDBs) == 0 {
 			return map[string]any{
-				"message": "No databases registered. Call debugagent.RegisterDatabase(name, db) to enable wait stats.",
-				"count":   0,
+				"message":    "No databases registered. Call debugagent.RegisterDatabase(name, db) to enable wait stats.",
+				"count":      0,
+				"stats":      []map[string]any{},
+				"pool_count": 0,
+				"pools":      []map[string]any{},
 			}, nil
 		}
 
-		targetName, _ := args["db_name"].(string)
+		targetName, _ := args["pool_name"].(string)
+		if targetName == "" {
+			targetName, _ = args["db_name"].(string)
+		}
 		results := make([]map[string]any, 0, len(registeredDBs))
 
 		// Sort names for deterministic output
@@ -355,12 +397,45 @@ func registerPoolInspector() {
 				}
 			}
 
+			// Common keys of the M8 contract. database/sql has no wait
+			// distribution: the minimum is unknown, p95 and max are derived from
+			// the average (estimated), and neither timeouts nor the number of
+			// threads waiting right now are tracked.
+			ms := func(ns int64) float64 { return float64(ns) / 1e6 }
+			round3 := func(v float64) float64 { return float64(int64(v*1000+0.5)) / 1000 }
+			sampleCount := int(stats.WaitCount)
+			entry["sample_count"] = sampleCount
+			entry["wait_count"] = sampleCount
+			if sampleCount > 0 {
+				entry["avg_wait_ms"] = round3(ms(avgWaitNs))
+				entry["max_wait_ms"] = round3(ms(maxWaitEstimateNs))
+				entry["estimated"] = true
+			} else {
+				entry["avg_wait_ms"] = nil
+				entry["max_wait_ms"] = nil
+				entry["estimated"] = false
+			}
+			entry["min_wait_ms"] = nil
+			if sampleCount >= 20 {
+				entry["p95_wait_ms"] = round3(ms(p95WaitNs))
+			} else {
+				entry["p95_wait_ms"] = nil
+			}
+			entry["timeout_count"] = nil
+			entry["threads_waiting"] = nil
+			if sampleCount == 0 {
+				entry["message"] = "No connection waits recorded yet; nothing to measure."
+			}
+
 			results = append(results, entry)
 		}
 
 		return map[string]any{
-			"count":  len(results),
-			"stats":  results,
+			"count":      len(results),
+			"stats":      results,
+			"pool_count": len(registeredDBs),
+			"pools":      results,
+			"message":    nil,
 		}, nil
 	})
 }
