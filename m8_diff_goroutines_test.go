@@ -34,16 +34,20 @@ type blockedPair struct {
 func startBlockedMutex() *blockedPair {
 	p := &blockedPair{rel: make(chan struct{}), done: make(chan struct{})}
 	p.mu.Lock()
+	// Wait for one more mutex-parked goroutine than there is now: with "> 0"
+	// a second call returned at once while the first goroutine was parked,
+	// before the new one had reached the lock (a CI flake: the goroutine was
+	// still "runnable" in the snapshot taken right after).
+	before := grepBlockedGoroutine("sync.Mutex.Lock")
 	go func() {
 		defer close(p.done)
 		p.mu.Lock()
 		p.mu.Unlock()
 		<-p.rel
 	}()
-	// Wait until the goroutine is really parked on the mutex.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if grepBlockedGoroutine("sync.Mutex.Lock") > 0 {
+		if grepBlockedGoroutine("sync.Mutex.Lock") > before {
 			return p
 		}
 		time.Sleep(5 * time.Millisecond)
