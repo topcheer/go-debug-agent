@@ -39,10 +39,18 @@ func TestExecuteToolUnknownTool(t *testing.T) {
 	}
 }
 
-// TestRegistryCount mirrors the registry assertions the other agents run in CI.
+// TestRegistryCount mirrors the registry assertions the other agents run in CI
+// (the workflow runs it again in its own step). It counts every registered
+// tool with ToolNames(): 107 at v0.16.0, the 103 read-only tools of AllSchemas()
+// plus the 4 mutating ones that are hidden by default.
+//
+// The floor is the exact count, without a margin: thirteen inspectors register
+// exactly one tool, so any margin would let one of them stop registering
+// without this test noticing. When a tool is removed on purpose, lower the
+// number here in the same commit as the README's tool count.
 func TestRegistryCount(t *testing.T) {
 	initInspectors()
-	if n := len(ToolNames()); n < 90 {
-		t.Errorf("registered tools = %d, want >= 90", n)
+	if n := len(ToolNames()); n < 107 {
+		t.Errorf("registered tools = %d, want >= 107 (the v0.16.0 count; an inspector may have stopped registering its tools)", n)
 	}
 }
